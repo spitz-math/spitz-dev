@@ -1,279 +1,996 @@
-// A draft is local to this browser and bound to the exact source bytes.
-window.animationStudio = function (pic, sources = []) {
-  const host = document.createElement('div')
-  const root = host.attachShadow({mode:'open'})
-  document.body.append(host)
-  root.innerHTML = `
-<style>
-/* spitz.dev look: same tokens as the Art page (approve/index.html) */
-:host{--bg:#0B0C14;--panel:#161822;--panel2:#1D202E;--line:#35394A;--ink:#F2F0F8;--muted:#979BAC;--orange:#FF892E;--orange2:#FFAD74;--good:#8ED8B1;--warn:#E9BD70;--point:#C897FF}
+// spitz.dev Animation Studio (P1).
+// A draft is local to this browser and bound to the exact source bytes (SHA-256). Nothing here approves art.
+// Data model (version 2):
+//   cells[]      one per grid cell of the sheet: points (raw cell pixels) and an alignment offset
+//   sequences[]  named animations: ordered frames {cell, ms, excluded, events[]}, playback mode, loop markers, release frame
+//   attachments[] extra transparent images that follow a point (ball, helmet, cape...) and can leave it on the release frame
+//   pointTypes[] customizable attachment points; pivot + groundY are in aligned frame pixels
+;(function () {
+// SHA-256 of bytes. crypto.subtle only exists on secure pages, so there is a small fallback.
+async function sha256(buf) {
+  if (window.crypto && crypto.subtle) {
+    const h = await crypto.subtle.digest('SHA-256', buf)
+    return Array.from(new Uint8Array(h), n => n.toString(16).padStart(2, '0')).join('')
+  }
+  const K = new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2])
+  const src = new Uint8Array(buf), len = src.length, total = ((len + 9 + 63) >> 6) << 6
+  const m = new Uint8Array(total); m.set(src); m[len] = 0x80
+  const dv = new DataView(m.buffer); dv.setUint32(total - 8, Math.floor(len / 0x20000000)); dv.setUint32(total - 4, (len << 3) >>> 0)
+  const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]), w = new Uint32Array(64)
+  const r = (x, n) => (x >>> n) | (x << (32 - n))
+  for (let o = 0; o < total; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4)
+    for (let i = 16; i < 64; i++) w[i] = (r(w[i-15],7) ^ r(w[i-15],18) ^ (w[i-15] >>> 3)) + w[i-16] + (r(w[i-2],17) ^ r(w[i-2],19) ^ (w[i-2] >>> 10)) + w[i-7]
+    let [a,b,c,d,e,f,g,h] = H
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (r(e,6) ^ r(e,11) ^ r(e,25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0
+      const t2 = ((r(a,2) ^ r(a,13) ^ r(a,22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h
+  }
+  return Array.from(H, n => n.toString(16).padStart(8, '0')).join('')
+}
+
+const DEFAULT_POINTS = [['left_hand','Left hand','#5DE4A1'],['right_hand','Right hand','#59CFFF'],['head','Head','#FFE368'],
+  ['left_foot','Left foot','#FF9947'],['right_foot','Right foot','#FF5E75'],['body_pivot','Body pivot','#B789FF'],['held_object','Held object','#FF892E']]
+const CUSTOM_COLORS = ['#F2F0F8','#8ED8B1','#E9BD70','#FF8293','#9BEAFF','#D4A5FF']
+const EVENT_PRESETS = ['ball_release','foot_contact','jump_start','land','impact','sound_trigger']
+const V1_NAMES = { ball:'held_object', left:'left_hand', right:'right_hand', pivot:'body_pivot' }
+const MAX_FRAMES = 256, MAX_SEQ_FRAMES = 512
+
+const STYLE = `<style>
+:host{--bg:#0B0C14;--panel:#161822;--panel2:#1D202E;--line:#35394A;--ink:#F2F0F8;--muted:#979BAC;--orange:#FF892E;--orange2:#FFAD74;--good:#8ED8B1;--warn:#E9BD70;--bad:#FF8293;--point:#C897FF}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-dialog{color-scheme:dark;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-top:2px solid var(--orange);border-radius:10px;width:min(1040px,97vw);max-width:none;max-height:96dvh;padding:16px 18px;font:14px/1.45 'JetBrains Mono',ui-monospace,monospace;overscroll-behavior:contain}
+dialog{color-scheme:dark;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-top:2px solid var(--orange);border-radius:10px;width:min(1120px,97vw);max-width:none;max-height:96dvh;padding:16px 18px;font:14px/1.45 'JetBrains Mono',ui-monospace,monospace;overscroll-behavior:contain}
 dialog::backdrop{background:#060710ed}
 header,.row,footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 header,footer{justify-content:space-between}
 h1{font-size:19px;letter-spacing:-.02em;margin:0}
 small,p,label{color:var(--muted);font-size:12px}
-small{font-weight:700;color:var(--orange);letter-spacing:.12em}
+small{font-weight:700;color:var(--orange);letter-spacing:.12em;display:block;margin:10px 0 4px}
+header small{margin:0}
 small.crumb b{color:var(--ink)}
 p{margin:6px 0}
+label{display:inline-flex;flex-direction:column;gap:2px}
 button,input,select{color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px 11px;font:inherit;min-height:40px;max-width:100%;accent-color:var(--orange)}
 button,select{cursor:pointer}
-button:hover,button[aria-pressed=true]{border-color:var(--orange);color:var(--orange2)}
+button:disabled{opacity:.4;cursor:default}
+button:hover:not(:disabled),button[aria-pressed=true]{border-color:var(--orange);color:var(--orange2)}
 button.primary{background:transparent;border-color:var(--orange);color:var(--orange);font-weight:700}
 button.primary:hover{background:var(--orange);color:#140a02}
-input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:-4px;margin:0 4px 0 0}
-label:has(input[type=checkbox]){display:inline-flex;align-items:center;min-height:40px;padding:0 4px;color:var(--ink)}
-main{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:16px;margin:14px 0}
+input[type=checkbox]{min-height:0;width:18px;height:18px;margin:0 4px 0 0}
+label.check{flex-direction:row;align-items:center;min-height:40px;padding:0 4px;color:var(--ink)}
+input[type=number]{width:84px;font-size:16px}
+input[type=text]{font-size:16px;min-width:0}
+input[type=range]{padding:0;min-height:40px;background:none;border:0}
+main{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;margin:12px 0}
 section{min-width:0}
-aside{background:var(--panel);border:1px solid var(--line);padding:12px;border-radius:8px}
-aside .row{margin:8px 0 12px}
-input[type=number]{width:86px;display:block;font-size:16px}
-#stage{display:grid;place-items:center;background:#06070c;border:1px solid var(--line);border-radius:8px;height:clamp(230px,45vh,480px);overflow:hidden}
-#view{display:block;cursor:crosshair;touch-action:none;image-rendering:pixelated;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
-#bar{margin:10px 0}
+aside{background:var(--panel);border:1px solid var(--line);padding:10px 12px 12px;border-radius:8px;min-width:0;align-self:start}
+#stage{position:relative;background:#06070c;border:1px solid var(--line);border-radius:8px;height:clamp(240px,46vh,500px);overflow:hidden}
+#stage.Checker{background:repeating-conic-gradient(#272a36 0 25%,#1e202a 0 50%) 0 0/24px 24px}
+#stage.Light{background:#e8e6ee}
+#stage.Court{background:linear-gradient(#20233a 0 62%,#7a4a2a 62%)}
+#view{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#view.pan{cursor:grab}
+#zoombox{position:absolute;right:8px;bottom:8px;display:flex;gap:4px}
+#zoombox button{min-height:36px;min-width:40px;padding:4px 8px;background:#0B0C14cc}
+#bar{margin:10px 0 6px}
 #bar #toggle{min-width:84px}
 #count{margin-left:auto;font-size:13px;color:var(--ink)}
-#strip{display:flex;gap:6px;overflow-x:auto;padding:4px 0 6px;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
-#strip button{flex:none;padding:4px;font-size:11px;scroll-snap-align:start;color:var(--muted)}
-#strip canvas{display:block;width:52px;height:48px;object-fit:contain;image-rendering:pixelated;background:repeating-conic-gradient(#2a2d3b 0 25%,#1c1e29 0 50%) 0 0/10px 10px;border-radius:3px}
+#seqbar select#seq{flex:1 1 130px;min-width:0}
+#seqform{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:6px 0}
+#seqform input[type=text]{flex:1 1 140px}
+#strip{display:flex;gap:6px;overflow-x:auto;padding:6px 2px 8px;-webkit-overflow-scrolling:touch}
+#strip button{position:relative;flex:none;padding:4px;font-size:11px;color:var(--muted);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:pan-x}
+#strip canvas{display:block;width:52px;height:48px;image-rendering:pixelated;background:repeating-conic-gradient(#2a2d3b 0 25%,#1c1e29 0 50%) 0 0/10px 10px;border-radius:3px;pointer-events:none}
 #strip [aria-pressed=true]{background:#2a1a0c;color:var(--orange2)}
 #strip .release{box-shadow:inset 0 -3px var(--orange)}
+#strip .excluded canvas{opacity:.25}
+#strip .excluded{text-decoration:line-through}
+#strip .ev::after{content:'';position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--good)}
+#strip .ls{border-left:3px solid var(--good)}
+#strip .le{border-right:3px solid var(--good)}
+#strip .lift{transform:translateY(-6px);box-shadow:0 6px 14px #000;border-color:var(--orange)}
+#strip .drop-before{margin-left:16px}
+#strip .drop-before::before{content:'';position:absolute;left:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
+#strip .drop-after{margin-right:16px}
+#strip .drop-after::before{content:'';position:absolute;right:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
+.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-bottom:6px}
+.tabs button{padding:6px 2px;font-size:12px}
+.tabs [aria-selected=true]{border-color:var(--orange);color:var(--orange);background:#2a1a0c}
+[data-panel]{display:none}
+[data-panel].on{display:block}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--good);color:var(--good);border-radius:14px;padding:2px 4px 2px 10px;font-size:12px}
+.chip button{min-height:30px;min-width:30px;padding:0;border-radius:12px;background:none;border:0;color:inherit}
+.pad{display:grid;grid-template-columns:repeat(3,44px);gap:4px}
+.pad button{padding:0;min-height:40px}
+.att{display:flex;align-items:center;gap:8px;padding:6px;border:1px solid var(--line);border-radius:6px;margin:4px 0;width:100%;text-align:left}
+.att canvas{width:34px;height:34px;image-rendering:pixelated;background:repeating-conic-gradient(#2a2d3b 0 25%,#1c1e29 0 50%) 0 0/8px 8px;border-radius:3px;flex:none}
+.att[aria-pressed=true]{background:#2a1a0c}
+.filebtn{display:inline-flex;flex-direction:row;align-items:center;justify-content:center;min-height:40px;padding:8px 11px;border:1px solid var(--orange);border-radius:6px;color:var(--orange);cursor:pointer;font-size:14px;font-weight:700}
 #notice{color:var(--warn)}
 #point{color:var(--point)}
+#jump{color:var(--warn)}
 #save{color:var(--good);font-weight:600;font-size:12px}
-hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+hr{border:0;border-top:1px solid var(--line);margin:12px 0}
 footer .row{justify-content:flex-end}
-@media(max-width:720px){
+.hdr{flex-wrap:nowrap}
+.hdr button{min-width:44px}
+@media(max-width:820px){
   dialog{width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border-left:0;border-right:0;margin:0;
     padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
-  main{grid-template-columns:1fr;gap:10px;margin:10px 0}
+  main{grid-template-columns:1fr;gap:8px;margin:8px 0}
   /* the preview stays pinned at the top while the controls scroll under it */
   #stage{height:34dvh;position:sticky;top:calc(-1 * max(10px,env(safe-area-inset-top)));z-index:2;box-shadow:0 8px 12px -6px #000}
   h1{font-size:17px}
   header{flex-wrap:nowrap;align-items:flex-start}
   header p{margin:2px 0 0;overflow-wrap:anywhere}
-  footer{flex-wrap:nowrap}
-  footer p{display:none}
-  footer .row{flex-wrap:nowrap}
-  #save{font-size:11px}
-  header button,footer button{white-space:nowrap;padding:8px 10px;flex:none}
   .row{gap:6px}
   button,select{min-height:44px}
   #bar button{padding:8px 12px}
   #count{font-size:12px}
-  footer{position:sticky;bottom:calc(-1 * max(12px,env(safe-area-inset-bottom)));background:var(--bg);border-top:1px solid var(--line);padding:8px 0 max(4px,env(safe-area-inset-bottom))}
+  footer{flex-wrap:nowrap;position:sticky;bottom:calc(-1 * max(12px,env(safe-area-inset-bottom)));background:var(--bg);border-top:1px solid var(--line);padding:8px 0 max(4px,env(safe-area-inset-bottom));z-index:3}
+  footer p{display:none}
+  footer .row{flex-wrap:nowrap}
+  #save{font-size:11px}
+  header button,footer button{white-space:nowrap;padding:8px 10px;flex:none}
 }
-</style>
-<dialog aria-label="Animation Studio">
-<header><div><small class="crumb">spitz<b>.dev</b> / ART</small><h1>Animation Studio</h1><p id="from"></p></div><button id="close">Close ×</button></header>
+</style>`
+
+const HTML = `<dialog aria-label="Animation Studio">
+<header><div><small class="crumb">spitz<b>.dev</b> / ART</small><h1>Animation Studio</h1><p id="from"></p></div>
+<div class="row hdr"><button id="undo" aria-label="Undo" title="Undo (Ctrl+Z)">↶</button><button id="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)">↷</button><button id="close">Close ×</button></div></header>
 <main><section>
-<div id="stage"><canvas id="view" aria-label="Frame preview. Tap to mark an attachment."></canvas></div>
+<div id="stage" class="Checker"><canvas id="view" aria-label="Frame preview. Tap to place the chosen point."></canvas>
+<div id="zoombox"><button id="zout" aria-label="Zoom out">−</button><button id="zfit" aria-label="Fit to view">Fit</button><button id="zin" aria-label="Zoom in">+</button></div></div>
 <div class="row" id="bar"><button id="prev" aria-label="Previous frame">◀</button><button id="toggle" class="primary">Play</button><button id="next" aria-label="Next frame">▶</button>
 <select id="rate" aria-label="Playback speed"><option value=".25">¼×</option><option value=".5">½×</option><option selected value="1">1×</option><option value="2">2×</option></select><output id="count"></output></div>
-<div id="strip"></div>
-<div class="row"><label><input type="checkbox" id="onion"> Onion skin</label><label><input type="checkbox" id="guides" checked> Guides</label>
-<select id="bg" aria-label="Backdrop"><option>Checker</option><option>Dark</option><option>Light</option></select></div>
-<p id="stats"></p><p id="jump"></p><p id="notice" role="status"></p>
+<div class="row" id="seqbar"><select id="seq" aria-label="Animation sequence"></select>
+<select id="mode" aria-label="Playback"><option value="loop">Loop</option><option value="once">Play once</option><option value="reverse">Reverse</option><option value="pingpong">Ping-pong</option></select>
+<button id="seqmenu" aria-expanded="false">Sequences…</button></div>
+<div id="seqform" hidden>
+<div class="row"><input id="seqname" type="text" placeholder="name, e.g. jump_shot" maxlength="40" aria-label="Sequence name"><button id="seqrename">Rename</button></div>
+<div class="row"><label>From frame<input id="seqfrom" type="number" min="1"></label><label>To frame<input id="seqto" type="number" min="1"></label><button id="seqnew">New sequence</button></div>
+<div class="row"><button id="seqcopy">Copy this one</button><button id="seqdel">Delete this one</button></div>
+<p>Frame numbers are cells of the sheet, left to right then down. From 8 to 1 makes a reversed sequence.</p></div>
+<div id="strip" aria-label="Frames. Drag to reorder; on a phone, hold a frame first."></div>
+<p id="stats"></p><p id="notice" role="status"></p>
 </section><aside>
-<small>SHEET</small><p id="size"></p>
-<div class="row"><label>Columns<input id="cols" type="number" min="1"></label><label>Rows<input id="rows" type="number" min="1"></label><button id="slice">Slice</button></div>
-<div id="compare" hidden><label>Overlay earlier file <select id="source"><option value="">Off</option></select></label></div>
-<hr><small>FRAME</small>
+<div class="tabs" role="tablist"><button role="tab" data-tab="frame">Frame</button><button role="tab" data-tab="points">Points</button><button role="tab" data-tab="align">Align</button><button role="tab" data-tab="attach">Attach</button><button role="tab" data-tab="sheet">Sheet</button></div>
+
+<div data-panel="frame">
 <div class="row"><label>Duration (ms)<input id="ms" type="number" min="10" max="60000"></label><button id="all">Apply to all</button></div>
-<select id="anchor" aria-label="Attachment"><option value="ball">Ball center</option><option value="left">Left hand</option><option value="right">Right hand</option><option value="pivot">Body pivot</option></select>
-<p>Tap the preview to place this point.</p><p id="point"></p>
-<div class="row"><button id="clear">Clear point</button><button id="release">Ball release</button></div>
+<div class="row"><button id="mleft" aria-label="Move frame earlier">◀ Move</button><button id="mright" aria-label="Move frame later">Move ▶</button><button id="dup">Duplicate</button><button id="excl">Exclude</button></div>
+<div class="row"><button id="release">Release frame</button><button id="lstart">Loop start</button><button id="lend">Loop end</button></div>
+<small>EVENTS ON THIS FRAME</small>
+<div class="chips" id="evlist"></div>
+<div class="row"><select id="evpick" aria-label="Event"></select><input id="evname" type="text" placeholder="my_event" maxlength="40" hidden aria-label="Custom event name"><button id="evadd">Add event</button></div>
+<p>Drag frames in the strip to reorder (on a phone, hold one first). Excluded frames stay in the sequence but are skipped when it plays.</p>
+</div>
+
+<div data-panel="points">
+<label>Point<select id="anchor"></select></label>
+<p>Tap or drag on the preview to place it.</p><p id="point"></p>
+<div class="row"><button id="clear">Clear point</button><button id="copyprev">Same as previous</button><button id="feet">Detect feet</button></div>
+<div class="row"><input id="ptname" type="text" placeholder="new point, e.g. helmet" maxlength="30" aria-label="New point name"><button id="ptadd">Add point</button></div>
+<button id="ptdel" hidden>Remove this custom point</button>
+<p id="jump"></p>
+</div>
+
+<div data-panel="align">
+<div class="row"><label>Tap on preview<select id="tap"><option value="point">Places the point</option><option value="ground">Sets the ground line</option><option value="pivot">Sets the pivot</option><option value="pan">Pans only</option></select></label></div>
+<div class="row"><label>Ground Y<input id="ground" type="number"></label><button id="snap">Feet to ground</button><button id="snapall">All frames</button></div>
+<div class="row"><label>Pivot X<input id="pvx" type="number"></label><label>Pivot Y<input id="pvy" type="number"></label><button id="pvclear">Clear</button></div>
+<small>THIS FRAME'S OFFSET</small>
+<div class="row"><label>X<input id="ox" type="number"></label><label>Y<input id="oy" type="number"></label>
+<div class="pad"><span></span><button data-nudge="0,-1" aria-label="Nudge up">↑</button><span></span><button data-nudge="-1,0" aria-label="Nudge left">←</button><button data-nudge="0,1" aria-label="Nudge down">↓</button><button data-nudge="1,0" aria-label="Nudge right">→</button></div></div>
+<small>OVERLAYS</small>
+<div class="row"><label class="check"><input type="checkbox" id="onion"> Previous</label><label class="check"><input type="checkbox" id="onext"> Next</label><label class="check"><input type="checkbox" id="guides" checked> Guides</label></div>
+<div class="row"><label>Overlay opacity<input id="oalpha" type="range" min="5" max="80" value="30"></label><label>Background<select id="bg"><option>Checker</option><option>Dark</option><option>Light</option><option>Court</option></select></label></div>
+</div>
+
+<div data-panel="attach">
+<p>Attach a separate transparent image (ball, helmet, backpack...) to a point. It follows that point on every frame.</p>
+<label class="filebtn" for="attfile">Add image…</label><input id="attfile" type="file" hidden accept="image/png,image/webp,image/gif">
+<div id="attlist"></div>
+<div id="attedit" hidden>
+<div class="row"><label>Follows<select id="attpoint"></select></label><label class="check"><input type="checkbox" id="attshow"> Show</label><label class="check"><input type="checkbox" id="attbehind"> Behind</label></div>
+<div class="row"><label>Grip X<input id="attax" type="number"></label><label>Grip Y<input id="attay" type="number"></label><label>Scale<input id="attscale" type="number" step="0.05" min="0.05" max="8"></label></div>
+<p>Grip = the pixel of the image that sits on the point (its centre by default).</p>
+<label class="check"><input type="checkbox" id="attleave"> Leaves the point on the release frame</label>
+<div class="row" id="flight"><label>Speed X px/s<input id="attvx" type="number"></label><label>Speed Y px/s<input id="attvy" type="number"></label><label>Gravity px/s²<input id="attg" type="number"></label><button id="attauto">From hand motion</button></div>
+<div class="row"><button id="attdel">Remove image</button></div>
+</div>
+</div>
+
+<div data-panel="sheet">
+<p id="size"></p>
+<div class="row"><label>Columns<input id="cols" type="number" min="1"></label><label>Rows<input id="rows" type="number" min="1"></label><button id="slice">Slice</button></div>
+<div id="compare" hidden><label>Overlay earlier file<select id="source"><option value="">Off</option></select></label></div>
+<hr><label class="filebtn" for="import">Import JSON…</label><input id="import" type="file" hidden accept="application/json,.json">
+<p>Import a draft exported earlier for this exact sheet (same SHA-256).</p>
+</div>
 </aside></main>
 <footer><div><strong id="save"></strong><p>Preview edits only. Approval stays separate.</p></div><div class="row"><button id="copy">Copy JSON</button><button class="primary" id="export">Export JSON ↓</button></div></footer>
 </dialog>`
+
+window.animationStudio = function (pic, sources = []) {
+  const host = document.createElement('div')
+  const root = host.attachShadow({ mode: 'open' })
+  document.body.append(host)
+  root.innerHTML = STYLE + HTML
   const $ = id => root.getElementById(id)
   const dlg = root.querySelector('dialog'), cv = $('view'), ctx = cv.getContext('2d')
-  const {img,sha,a} = pic, W = img.naturalWidth || img.width, H = img.naturalHeight || img.height
-  const key = 'spitz.animation.v1.' + sha
+  const { img, sha, a } = pic, W = img.naturalWidth || img.width, H = img.naturalHeight || img.height
+  const KEY = 'spitz.animation.v2.' + sha, OLD = 'spitz.animation.v1.' + sha
   const initial = a.anim
-  const valid = (c,r) => Number.isInteger(c) && Number.isInteger(r) && c>0 && r>0 && c*r<=256 && W%c===0 && H%r===0
-  const durationOK = n => Number.isInteger(n) && n>=10 && n<=60000
-  let cols,rows,w,h,frames,index=0,release=null,timer=null,armed=null
-  const names = ['ball','left','right','pivot']
-  function save(){
-    const data = {version:1,assetId:a.id,sha256:sha,width:W,height:H,cols,rows,frameWidth:w,frameHeight:h,
-      order:'row-major',coordinates:'top-left, frame-local pixels',releaseFrameZeroBased:release,frames}
-    try {
-      localStorage.setItem(key,JSON.stringify(data))
-      $('save').textContent='Draft saved on this device'
-    } catch { $('save').textContent='Storage unavailable · export before closing' }
-    return data
+  const valid = (c, r) => Number.isInteger(c) && Number.isInteger(r) && c > 0 && r > 0 && c * r <= MAX_FRAMES && W % c === 0 && H % r === 0
+  const durationOK = n => Number.isInteger(n) && n >= 10 && n <= 60000
+  const isInt = n => Number.isInteger(n) && Math.abs(n) <= 100000
+  const uid = () => Math.random().toString(36).slice(2, 10)
+  const slug = s => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
+  const say = t => { $('notice').textContent = t || '' }
+
+  let doc = null, w = 0, h = 0, seqI = 0, index = 0, armed = null
+  let hist = [], fut = [], lastLabel = '', lastAt = 0
+  let playing = false, raf = 0, lastTs = 0, acc = 0, pingDir = 1
+  const view = { zoom: 1, px: 0, py: 0 }
+  const attImgs = {}   // sha -> HTMLImageElement
+  const alphaCache = {}, thumbCache = {}
+  let attSel = null
+
+  // ---------- model ----------
+  const seq = () => doc.sequences[seqI]
+  const cur = () => seq().frames[index]
+  const cellOf = f => doc.cells[f.cell]
+  const pointType = id => doc.pointTypes.find(p => p.id === id)
+  function newDoc(c, r, ms) {
+    return { kind: 'spitz.animation', version: 2, assetId: a.id ?? null, sha256: sha, width: W, height: H, cols: c, rows: r,
+      frameWidth: W / c, frameHeight: H / r, order: 'row-major',
+      coordinates: 'frame pixels from the top-left; cell points are raw art pixels, add the cell offset for the aligned position',
+      pointTypes: DEFAULT_POINTS.map(([id, label, color]) => ({ id, label, color })), pivot: null, groundY: null,
+      cells: Array.from({ length: c * r }, () => ({ points: {}, offset: { x: 0, y: 0 } })),
+      sequences: [{ id: uid(), name: 'main', mode: 'loop', loopStart: null, loopEnd: null, release: null,
+        frames: Array.from({ length: c * r }, (_, i) => ({ id: uid(), cell: i, ms, excluded: false, events: [] })) }],
+      attachments: [] }
   }
-  function drawCell(c,image,i,width,height){
-    c.drawImage(image,i%cols*w,Math.floor(i/cols)*h,w,h,0,0,width,height)
+  function checkDoc(d) {
+    if (!d || d.version !== 2 || d.sha256 !== sha || !valid(d.cols, d.rows)) return false
+    const fw = W / d.cols, fh = H / d.rows, n = d.cols * d.rows
+    const pt = p => p && isInt(p.x) && isInt(p.y) && p.x >= 0 && p.y >= 0 && p.x < fw && p.y < fh
+    if (!Array.isArray(d.pointTypes) || !d.pointTypes.every(p => p && slug(p.id) === p.id && typeof p.label === 'string')) return false
+    if (!Array.isArray(d.cells) || d.cells.length !== n) return false
+    if (!d.cells.every(c => c && c.offset && isInt(c.offset.x) && isInt(c.offset.y) && c.points && typeof c.points === 'object' &&
+      Object.entries(c.points).every(([k, p]) => d.pointTypes.some(t => t.id === k) && pt(p)))) return false
+    if (!Array.isArray(d.sequences) || !d.sequences.length) return false
+    for (const s of d.sequences) {
+      if (typeof s.name !== 'string' || !['loop', 'once', 'reverse', 'pingpong'].includes(s.mode) || !Array.isArray(s.frames) || !s.frames.length || s.frames.length > MAX_SEQ_FRAMES) return false
+      if (!s.frames.every(f => f && typeof f.id === 'string' && Number.isInteger(f.cell) && f.cell >= 0 && f.cell < n && durationOK(f.ms) && Array.isArray(f.events) && f.events.every(e => slug(e) === e))) return false
+      for (const k of ['release', 'loopStart', 'loopEnd']) if (s[k] !== null && !s.frames.some(f => f.id === s[k])) return false
+    }
+    if (d.pivot !== null && !(d.pivot && isInt(d.pivot.x) && isInt(d.pivot.y))) return false
+    if (d.groundY !== null && !isInt(d.groundY)) return false
+    if (!Array.isArray(d.attachments) || !d.attachments.every(t => t && /^[0-9a-f]{64}$/.test(t.sha256) && typeof t.point === 'string')) return false
+    return true
   }
-  function paint(){
-    const box=$('stage'), scale=Math.min(box.clientWidth/w,box.clientHeight/h)
-    const x=cv.width=Math.max(1,Math.round(w*scale)), y=cv.height=Math.max(1,Math.round(h*scale))
-    ctx.imageSmoothingEnabled=false
-    const bg=$('bg').value
-    cv.style.background=bg==='Checker'?'repeating-conic-gradient(#272a36 0 25%,#1e202a 0 50%) 0 0 / 24px 24px':bg==='Dark'?'#090a10':'#eee'
-    if($('onion').checked && frames.length>1){
-      ctx.globalAlpha=.28
-      drawCell(ctx,img,(index+frames.length-1)%frames.length,x,y)
-    }
-    ctx.globalAlpha=1
-    drawCell(ctx,img,index,x,y)
-    if($('source').value){
-      ctx.globalAlpha=.5
-      drawCell(ctx,sources[+$('source').value].img,index,x,y)
-      ctx.globalAlpha=1
-    }
-    if($('guides').checked){
-      ctx.strokeStyle='#ffffff78';ctx.setLineDash([4,5]);ctx.beginPath()
-      ctx.moveTo(x/2,0);ctx.lineTo(x/2,y);ctx.moveTo(0,y/2);ctx.lineTo(x,y/2);ctx.stroke();ctx.setLineDash([])
-    }
-    const f=frames[index], point=f.points[$('anchor').value]
-    if(point){
-      ctx.beginPath();ctx.arc((point.x+.5)*x/w,(point.y+.5)*y/h,7,0,Math.PI*2)
-      ctx.strokeStyle='#0B0C14';ctx.lineWidth=5;ctx.stroke();ctx.strokeStyle='#C897FF';ctx.lineWidth=3;ctx.stroke()
-    }
-    $('point').textContent=point?'x '+point.x+'   ·   y '+point.y:'No point set'
-    $('count').textContent=(index+1)+' / '+frames.length
-    if(root.activeElement!==$('ms')) $('ms').value=f.ms
-    const prev=frames[index-1]?.points[$('anchor').value]
-    const jump=prev && point && Math.hypot((prev.x-point.x)/w,(prev.y-point.y)/h)>.25
-    $('jump').textContent=jump?'Check this point. It moved over a quarter frame since the previous pose.':''
-    $('release').setAttribute('aria-pressed',release===index)
-    $('stats').textContent=w+' × '+h+' px per frame  ·  '+frames.reduce((s,f)=>s+f.ms,0)+' ms loop'+(release===null?'':'  ·  Release on frame '+(release+1))
-    const strip=$('strip')
-    Array.from(strip.children).forEach((b,i)=>{
-      b.setAttribute('aria-pressed',i===index); b.classList.toggle('release',release===i)
+  function fromV1(d) {
+    if (!d || d.version !== 1 || d.sha256 !== sha || !valid(d.cols, d.rows) || !Array.isArray(d.frames) || d.frames.length !== d.cols * d.rows) return null
+    const n = newDoc(d.cols, d.rows, 100)
+    d.frames.forEach((f, i) => {
+      n.sequences[0].frames[i].ms = durationOK(f.ms) ? f.ms : 100
+      for (const [k, p] of Object.entries(f.points || {})) if (V1_NAMES[k] && isInt(p.x) && isInt(p.y)) n.cells[i].points[V1_NAMES[k]] = { x: p.x, y: p.y }
     })
-    const b=strip.children[index]
-    if(b.offsetLeft-strip.children[0].offsetLeft<strip.scrollLeft || b.getBoundingClientRect().right>strip.getBoundingClientRect().right)
-      strip.scrollLeft=b.offsetLeft-strip.children[0].offsetLeft
+    if (Number.isInteger(d.releaseFrameZeroBased) && n.sequences[0].frames[d.releaseFrameZeroBased]) n.sequences[0].release = n.sequences[0].frames[d.releaseFrameZeroBased].id
+    return checkDoc(n) ? n : null
   }
-  function stop(){
-    clearTimeout(timer);timer=null;$('toggle').textContent='Play'
+  const aligned = (f, id) => { const c = cellOf(f), p = c.points[id]; return p ? { x: p.x + c.offset.x, y: p.y + c.offset.y } : null }
+  const posOf = (s, id) => id === null ? -1 : s.frames.findIndex(f => f.id === id)
+
+  // ---------- storage + history ----------
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(doc)); $('save').textContent = 'Draft saved on this device' }
+    catch { $('save').textContent = 'Storage full · export before closing' }
   }
-  function tick(){
-    $('toggle').textContent='Pause'
-    timer=setTimeout(()=>{ index=(index+1)%frames.length;paint();tick() },frames[index].ms/+$('rate').value)
+  function change(label, fn) {
+    stop()
+    const now = Date.now()
+    if (!(label && label === lastLabel && now - lastAt < 900)) { hist.push(JSON.stringify(doc)); if (hist.length > 150) hist.shift(); fut = [] }
+    lastLabel = label; lastAt = now
+    fn(); clamp(); save(); render()
   }
-  function go(i){stop();index=(i+frames.length)%frames.length;paint()}
-  function slice(c,r,draft){
-    if(!valid(c,r)){
-      $('notice').textContent='Use whole rows and columns that divide the image evenly, up to 256 frames.'
-      return
+  function undo() { if (!hist.length) return; stop(); fut.push(JSON.stringify(doc)); doc = JSON.parse(hist.pop()); lastLabel = ''; clamp(); save(); render(); say('Undone.') }
+  function redo() { if (!fut.length) return; stop(); hist.push(JSON.stringify(doc)); doc = JSON.parse(fut.pop()); lastLabel = ''; clamp(); save(); render(); say('Redone.') }
+  function clamp() {
+    seqI = Math.max(0, Math.min(seqI, doc.sequences.length - 1))
+    index = Math.max(0, Math.min(index, seq().frames.length - 1))
+    w = doc.frameWidth; h = doc.frameHeight
+  }
+
+  // ---------- pixels ----------
+  function drawCell(c, image, i, dx, dy, dw, dh) {
+    c.drawImage(image, i % doc.cols * w, Math.floor(i / doc.cols) * h, w, h, dx, dy, dw, dh)
+  }
+  function alphaOf(i) {
+    if (W * H > 16777216) return null
+    const key = doc.cols + 'x' + doc.rows + ':' + i
+    if (alphaCache[key]) return alphaCache[key]
+    const c = document.createElement('canvas'); c.width = w; c.height = h
+    const g = c.getContext('2d', { willReadFrequently: true }); drawCell(g, img, i, 0, 0, w, h)
+    const d = g.getImageData(0, 0, w, h).data, out = new Uint8Array(w * h)
+    for (let k = 0; k < out.length; k++) out[k] = d[k * 4 + 3]
+    return alphaCache[key] = out
+  }
+  function thumb(i) {
+    const key = doc.cols + 'x' + doc.rows + ':' + i
+    if (thumbCache[key]) return thumbCache[key]
+    const t = document.createElement('canvas'); t.width = 64; t.height = 56
+    const s = Math.min(64 / w, 56 / h), g = t.getContext('2d'); g.imageSmoothingEnabled = false
+    g.translate((64 - w * s) / 2, (56 - h * s) / 2); drawCell(g, img, i, 0, 0, w * s, h * s)
+    return thumbCache[key] = t
+  }
+  // feet: the lowest opaque rows of a cell. Reliable when they split into one or two clear contact patches.
+  function feet(i) {
+    const al = alphaOf(i); if (!al) return null
+    let bottom = -1
+    for (let y = h - 1; y >= 0 && bottom < 0; y--) for (let x = 0; x < w; x++) if (al[y * w + x] > 32) { bottom = y; break }
+    if (bottom < 0) return null
+    const band = Math.max(2, Math.round(h * 0.03)), cols = []
+    for (let x = 0; x < w; x++) { let on = false; for (let y = Math.max(0, bottom - band); y <= bottom; y++) if (al[y * w + x] > 32) { on = true; break } cols.push(on) }
+    const patches = []; let start = -1, gap = 0
+    for (let x = 0; x <= w; x++) {
+      if (x < w && cols[x]) { if (start < 0) start = x; gap = 0 }
+      else if (start >= 0 && (++gap > 2 || x === w)) { patches.push([start, x - gap]); start = -1; gap = 0 }
     }
-    if(frames && c===cols && r===rows){$('notice').textContent='';return}
-    // same two-tap pattern as Request changes / Reject on the Art page (no browser pop-ups)
-    if(frames && !draft && armed!==c+'x'+r){armed=c+'x'+r;$('notice').textContent='Changing the grid resets timings and points. Tap Slice again to continue.';return}
-    armed=null
-    stop();cols=c;rows=r;w=W/c;h=H/r;index=0
-    $('cols').value=c;$('rows').value=r
-    frames=draft?.frames || Array.from({length:c*r},()=>({ms:durationOK(initial?.frame_ms)?initial.frame_ms:100,points:{}}))
-    release=draft?.releaseFrameZeroBased ?? null
-    const strip=$('strip');strip.replaceChildren()
-    const sample=document.createElement('canvas')
-    sample.width=w;sample.height=h
-    const check=sample.getContext('2d',{willReadFrequently:true})
-    let opaque=0,blank=0
-    frames.forEach((f,i)=>{
-      const b=document.createElement('button'), thumb=document.createElement('canvas')
-      thumb.width=64;thumb.height=56
-      const s=Math.min(64/w,56/h), t=thumb.getContext('2d')
-      t.translate((64-w*s)/2,(56-h*s)/2);drawCell(t,img,i,w*s,h*s)
-      b.append(thumb,String(i+1));b.onclick=()=>go(i);strip.append(b)
-      if(W*H<=16777216){
-        check.clearRect(0,0,w,h);drawCell(check,img,i,w,h)
-        const bytes=check.getImageData(0,0,w,h).data
-        let clear=false,ink=false
-        for(let k=3;k<bytes.length;k+=4){
-          clear ||= bytes[k]===0;ink ||= bytes[k]>0
-          if(clear && ink)break
-        }
-        if(!clear)opaque++
-        if(!ink)blank++
+    const wide = patches.filter(p => p[1] - p[0] >= 1)
+    return { y: bottom, patches: wide, reliable: wide.length >= 1 && wide.length <= 2 && bottom < h - 1, touchesEdge: bottom === h - 1 }
+  }
+
+  // ---------- playback ----------
+  const active = s => s.frames.map((f, i) => f.excluded ? -1 : i).filter(i => i >= 0)
+  function range(s) {
+    const act = active(s); if (!act.length) return null
+    let a0 = posOf(s, s.loopStart), b0 = posOf(s, s.loopEnd)
+    if (a0 < 0 || s.frames[a0].excluded) a0 = act[0]
+    if (b0 < 0 || s.frames[b0].excluded) b0 = act.at(-1)
+    if (a0 > b0) [a0, b0] = [b0, a0]
+    return { act, a: a0, b: b0 }
+  }
+  function advance() {
+    const s = seq(), r = range(s); if (!r) return false
+    const after = r.act.filter(i => i > index), before = r.act.filter(i => i < index)
+    if (s.mode === 'loop') index = index >= r.b || !after.length ? r.a : after[0]
+    else if (s.mode === 'once') { if (!after.length || index >= r.act.at(-1)) return false; index = after[0] }
+    else if (s.mode === 'reverse') index = index <= r.a || !before.length ? r.b : before.at(-1)
+    else {
+      if (pingDir > 0 && (index >= r.b || !after.length)) pingDir = -1
+      else if (pingDir < 0 && (index <= r.a || !before.length)) pingDir = 1
+      const nx = pingDir > 0 ? after[0] : before.at(-1)
+      index = nx ?? index
+    }
+    return true
+  }
+  function frame(ts) {
+    if (!playing) return
+    const dt = Math.min(250, ts - (lastTs || ts)); lastTs = ts
+    acc += dt * +$('rate').value
+    let guard = 0
+    while (acc >= cur().ms && guard++ < 64) {
+      acc -= cur().ms
+      if (!advance()) { acc = 0; stop(); paint(); sync(); return }
+      sync()
+    }
+    paint(acc)
+    raf = requestAnimationFrame(frame)
+  }
+  function play() {
+    if (!range(seq())) { say('Every frame in this sequence is excluded.'); return }
+    if (cur().excluded) advance()
+    if (seq().mode === 'once' && index === range(seq()).act.at(-1)) index = range(seq()).act[0]
+    playing = true; lastTs = 0; acc = 0; pingDir = seq().mode === 'reverse' ? -1 : 1
+    $('toggle').textContent = 'Pause'; raf = requestAnimationFrame(frame)
+  }
+  function stop() { playing = false; cancelAnimationFrame(raf); $('toggle').textContent = 'Play' }
+  function go(i) { stop(); const n = seq().frames.length; index = (i + n) % n; sync(); paint() }
+
+  // ---------- attachment positions ----------
+  // A point missing on this frame borrows the closest earlier frame that has it, so an image does not blink out.
+  function pointAt(s, pos, id) {
+    for (let i = pos; i >= 0; i--) { const p = aligned(s.frames[i], id); if (p) return p }
+    return null
+  }
+  function attPos(t, sub = 0) {
+    const s = seq(), rel = posOf(s, s.release)
+    if (t.leaveOnRelease && rel >= 0 && index >= rel) {
+      const p0 = pointAt(s, rel, t.point); if (!p0) return null
+      let ms = sub
+      for (let i = rel; i < index; i++) if (!s.frames[i].excluded) ms += s.frames[i].ms
+      const sec = ms / 1000
+      return { x: p0.x + t.launch.vx * sec, y: p0.y + t.launch.vy * sec + 0.5 * t.launch.g * sec * sec, flying: true }
+    }
+    return pointAt(s, index, t.point)
+  }
+  function drawAtt(t, sub) {
+    const im = attImgs[t.sha256]; if (!im || !t.visible) return
+    const p = attPos(t, sub); if (!p) return
+    ctx.drawImage(im, p.x + .5 - t.anchor.x * t.scale, p.y + .5 - t.anchor.y * t.scale, t.width * t.scale, t.height * t.scale)
+  }
+
+  // ---------- view ----------
+  let fitCache = null
+  // Fit shows the frame plus everywhere a visible attachment goes in this sequence (a released ball stays in view)
+  function bounds() {
+    let x0 = 0, y0 = 0, x1 = w, y1 = h
+    const keep = index
+    for (const t of doc.attachments) {
+      if (!t.visible || !attImgs[t.sha256]) continue
+      for (let i = 0; i < seq().frames.length; i++) {
+        index = i; const p = attPos(t); if (!p) continue
+        x0 = Math.min(x0, p.x - t.anchor.x * t.scale); y0 = Math.min(y0, p.y - t.anchor.y * t.scale)
+        x1 = Math.max(x1, p.x + (t.width - t.anchor.x) * t.scale); y1 = Math.max(y1, p.y + (t.height - t.anchor.y) * t.scale)
       }
-    })
-    $('notice').textContent=W*H>16777216?'Alpha check skipped for this large sheet.':
-      [blank?blank+' empty frames':'',opaque?opaque+' frames without fully transparent pixels':''].filter(Boolean).join(' · ')
-    save();paint()
+    }
+    index = keep
+    // never zoom out past 3 frames' worth, so a wild launch speed can't shrink the character to a dot
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, bw = Math.min(x1 - x0, 3 * w), bh = Math.min(y1 - y0, 3 * h)
+    return { cx, cy, bw, bh }
   }
-  $('size').textContent=W+' × '+H+' px · left to right, then down'
-  sources.forEach((p,i)=>{
-    if(p.match && p.sha!==sha && p.img.naturalWidth===W && p.img.naturalHeight===H){
-      $('source').add(new Option('Source '+(i+1)+' · '+p.sha.slice(0,7),String(i)))
-      $('compare').hidden=false
+  function metrics() {
+    const r = cv.getBoundingClientRect(), b = gesture?.kind === 'place' && fitCache ? fitCache : (fitCache = bounds()), base = Math.min(r.width / b.bw, r.height / b.bh) * 0.92
+    return { r, s: base * view.zoom, cx: b.cx, cy: b.cy }
+  }
+  const toWorld = (x, y) => { const m = metrics(); return { x: (x - m.r.left - m.r.width / 2 - view.px) / m.s + m.cx, y: (y - m.r.top - m.r.height / 2 - view.py) / m.s + m.cy } }
+  function zoomAt(z, cx, cy) {
+    const before = toWorld(cx, cy)
+    view.zoom = Math.max(0.25, Math.min(24, z))
+    const m = metrics()
+    view.px = cx - m.r.left - m.r.width / 2 - (before.x - m.cx) * m.s
+    view.py = cy - m.r.top - m.r.height / 2 - (before.y - m.cy) * m.s
+    paint()
+  }
+
+  function paint(sub = 0) {
+    if (!doc) return
+    const dpr = Math.min(3, window.devicePixelRatio || 1), { r, s, cx: bx, cy: by } = metrics()
+    const cw = Math.max(1, Math.round(r.width * dpr)), ch = Math.max(1, Math.round(r.height * dpr))
+    if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch }
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cw, ch)
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (r.width / 2 + view.px - bx * s), dpr * (r.height / 2 + view.py - by * s))
+    ctx.imageSmoothingEnabled = false
+    const px = 1 / s, sq = seq(), f = cur(), c = cellOf(f), alpha = +$('oalpha').value / 100
+    // frame box
+    ctx.strokeStyle = '#ffffff22'; ctx.lineWidth = px; ctx.strokeRect(0, 0, w, h)
+    // onion skins: the neighbouring frames of this sequence
+    const n = sq.frames.length
+    for (const [on, d] of [[$('onion').checked, -1], [$('onext').checked, 1]]) if (on && n > 1) {
+      const o = sq.frames[(index + d + n) % n], oc = cellOf(o)
+      ctx.globalAlpha = alpha; drawCell(ctx, img, o.cell, oc.offset.x, oc.offset.y, w, h)
+    }
+    ctx.globalAlpha = 1
+    for (const t of doc.attachments) if (t.behind) drawAtt(t, sub)
+    drawCell(ctx, img, f.cell, c.offset.x, c.offset.y, w, h)
+    if ($('source').value) { ctx.globalAlpha = .5; drawCell(ctx, sources[+$('source').value].img, f.cell, c.offset.x, c.offset.y, w, h); ctx.globalAlpha = 1 }
+    for (const t of doc.attachments) if (!t.behind) drawAtt(t, sub)
+    if ($('guides').checked) {
+      ctx.setLineDash([4 * px, 5 * px]); ctx.lineWidth = px; ctx.strokeStyle = '#ffffff70'; ctx.beginPath()
+      ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke(); ctx.setLineDash([])
+    }
+    if (doc.groundY !== null) { ctx.strokeStyle = '#FF892E'; ctx.lineWidth = 2 * px; ctx.beginPath(); ctx.moveTo(-w * 2, doc.groundY + .5); ctx.lineTo(w * 3, doc.groundY + .5); ctx.stroke() }
+    if (doc.pivot) { const { x, y } = doc.pivot; ctx.strokeStyle = '#F2F0F8'; ctx.lineWidth = 2 * px; ctx.beginPath(); ctx.moveTo(x + .5 - 9 * px, y + .5); ctx.lineTo(x + .5 + 9 * px, y + .5); ctx.moveTo(x + .5, y + .5 - 9 * px); ctx.lineTo(x + .5, y + .5 + 9 * px); ctx.stroke() }
+    // points: all of them small, the chosen one big
+    const sel = $('anchor').value
+    for (const t of doc.pointTypes) {
+      const p = aligned(f, t.id); if (!p) continue
+      const big = t.id === sel, rad = (big ? 7 : 4) * px
+      ctx.beginPath(); ctx.arc(p.x + .5, p.y + .5, rad, 0, Math.PI * 2)
+      ctx.strokeStyle = '#0B0C14'; ctx.lineWidth = (big ? 5 : 3) * px; ctx.stroke()
+      ctx.strokeStyle = big ? '#C897FF' : t.color; ctx.lineWidth = (big ? 3 : 2) * px; ctx.stroke()
+    }
+  }
+
+  // ---------- UI sync ----------
+  function sync() {
+    if (!doc) return
+    const sq = seq(), f = cur(), c = cellOf(f), n = sq.frames.length
+    $('count').textContent = (index + 1) + ' / ' + n
+    const focus = root.activeElement
+    const put = (id, v) => { if (focus !== $(id)) $(id).value = v }
+    put('ms', f.ms); put('ox', c.offset.x); put('oy', c.offset.y)
+    put('ground', doc.groundY ?? ''); put('pvx', doc.pivot?.x ?? ''); put('pvy', doc.pivot?.y ?? '')
+    $('release').setAttribute('aria-pressed', sq.release === f.id)
+    $('lstart').setAttribute('aria-pressed', sq.loopStart === f.id)
+    $('lend').setAttribute('aria-pressed', sq.loopEnd === f.id)
+    $('excl').textContent = f.excluded ? 'Restore' : 'Exclude'
+    $('mleft').disabled = index === 0; $('mright').disabled = index === n - 1
+    $('undo').disabled = !hist.length; $('redo').disabled = !fut.length
+    $('evlist').replaceChildren(...(f.events.length ? f.events.map(e => {
+      const chip = document.createElement('span'); chip.className = 'chip'; chip.textContent = e
+      const x = document.createElement('button'); x.textContent = '×'; x.setAttribute('aria-label', 'Remove ' + e)
+      x.onclick = () => change('', () => { cur().events = cur().events.filter(v => v !== e) }); chip.append(x); return chip
+    }) : [Object.assign(document.createElement('p'), { textContent: 'No events on this frame.' })]))
+    const sel = $('anchor').value, p = c.points[sel], pt = pointType(sel)
+    $('point').textContent = p ? `${pt?.label}: x ${p.x} · y ${p.y}` + (c.offset.x || c.offset.y ? `  (aligned ${p.x + c.offset.x}, ${p.y + c.offset.y})` : '') : 'No ' + (pt?.label || 'point') + ' on this frame'
+    $('ptdel').hidden = !pt?.custom
+    const prev = index > 0 ? aligned(sq.frames[index - 1], sel) : null, now = aligned(f, sel)
+    $('jump').textContent = prev && now && Math.hypot((prev.x - now.x) / w, (prev.y - now.y) / h) > .25 ? 'Check this point. It moved over a quarter frame since the previous frame.' : ''
+    const act = active(sq), total = act.reduce((t, i) => t + sq.frames[i].ms, 0), rel = posOf(sq, sq.release)
+    const ls = posOf(sq, sq.loopStart), le = posOf(sq, sq.loopEnd)
+    $('stats').textContent = `${w} × ${h} px per frame · ${total} ms` + (act.length < n ? ` (${act.length} of ${n} frames play)` : '') +
+      (rel < 0 ? '' : ` · Release on frame ${rel + 1}`) + (ls < 0 && le < 0 ? '' : ` · Loop ${(ls < 0 ? 0 : ls) + 1}–${(le < 0 ? n - 1 : le) + 1}`)
+    const strip = $('strip')
+    Array.from(strip.children).forEach((b, i) => b.setAttribute('aria-pressed', i === index))
+    const b = strip.children[index]
+    if (b && (b.offsetLeft - strip.children[0].offsetLeft < strip.scrollLeft || b.getBoundingClientRect().right > strip.getBoundingClientRect().right))
+      strip.scrollLeft = b.offsetLeft - strip.children[0].offsetLeft
+    syncAtt()
+  }
+  function buildStrip() {
+    const sq = seq(), rel = sq.release
+    $('strip').replaceChildren(...sq.frames.map((f, i) => {
+      const b = document.createElement('button'); b.dataset.i = i
+      const t = document.createElement('canvas'); t.width = 64; t.height = 56; t.getContext('2d').drawImage(thumb(f.cell), 0, 0)
+      b.append(t, String(i + 1))
+      b.title = `Frame ${i + 1} · cell ${f.cell + 1} · ${f.ms} ms` + (f.events.length ? ' · ' + f.events.join(', ') : '') + (f.excluded ? ' · excluded' : '')
+      b.classList.toggle('release', rel === f.id); b.classList.toggle('excluded', f.excluded); b.classList.toggle('ev', f.events.length > 0)
+      b.classList.toggle('ls', sq.loopStart === f.id); b.classList.toggle('le', sq.loopEnd === f.id)
+      return b
+    }))
+  }
+  function buildSelects() {
+    $('seq').replaceChildren(...doc.sequences.map((s, i) => new Option(`${s.name} (${s.frames.length})`, i)))
+    $('seq').value = seqI; $('mode').value = seq().mode
+    const keep = $('anchor').value || 'held_object', keepAtt = $('attpoint').value
+    for (const id of ['anchor', 'attpoint']) $(id).replaceChildren(...doc.pointTypes.map(t => new Option(t.label, t.id)))
+    $('anchor').value = doc.pointTypes.some(t => t.id === keep) ? keep : doc.pointTypes[0].id
+    if (keepAtt) $('attpoint').value = keepAtt
+    $('evpick').replaceChildren(...EVENT_PRESETS.map(e => new Option(e, e)), new Option('custom…', '*'))
+    $('evname').hidden = $('evpick').value !== '*'
+  }
+  function buildAtt() {
+    const list = $('attlist')
+    list.replaceChildren(...doc.attachments.map(t => {
+      const b = document.createElement('button'); b.className = 'att'; b.setAttribute('aria-pressed', t.id === attSel)
+      const c = document.createElement('canvas'); c.width = 34; c.height = 34
+      const im = attImgs[t.sha256]
+      if (im) { const s = Math.min(34 / t.width, 34 / t.height), g = c.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(im, (34 - t.width * s) / 2, (34 - t.height * s) / 2, t.width * s, t.height * s) }
+      const txt = document.createElement('span'); txt.textContent = `${t.name} · ${pointType(t.point)?.label || t.point}` + (im ? '' : ' · image missing, add it again')
+      b.append(c, txt); b.onclick = () => { attSel = t.id; buildAtt(); syncAtt() }
+      return b
+    }))
+  }
+  function syncAtt() {
+    const t = doc.attachments.find(x => x.id === attSel)
+    $('attedit').hidden = !t; if (!t) return
+    const focus = root.activeElement, put = (id, v) => { if (focus !== $(id)) $(id).value = v }
+    put('attpoint', t.point); put('attax', t.anchor.x); put('attay', t.anchor.y); put('attscale', t.scale)
+    put('attvx', t.launch.vx); put('attvy', t.launch.vy); put('attg', t.launch.g)
+    $('attshow').checked = t.visible; $('attbehind').checked = t.behind; $('attleave').checked = t.leaveOnRelease
+    $('flight').hidden = !t.leaveOnRelease
+  }
+  function render() { clamp(); buildSelects(); buildStrip(); buildAtt(); sync(); paint() }
+
+  // ---------- slicing ----------
+  function slice(c, r, draft) {
+    if (!valid(c, r)) { say('Use whole rows and columns that divide the image evenly, up to 256 frames.'); return }
+    if (doc && !draft && c === doc.cols && r === doc.rows) { say(''); return }
+    // same two-tap pattern as Request changes / Reject on the Art page (no browser pop-ups)
+    if (doc && !draft && armed !== c + 'x' + r) { armed = c + 'x' + r; say('Changing the grid resets timings, points and sequences. Tap Slice again to continue.'); return }
+    armed = null; stop()
+    if (doc && !draft) { hist.push(JSON.stringify(doc)); fut = [] }
+    doc = draft || newDoc(c, r, durationOK(initial?.frame_ms) ? initial.frame_ms : 100)
+    w = doc.frameWidth; h = doc.frameHeight; index = 0; seqI = 0
+    $('cols').value = doc.cols; $('rows').value = doc.rows
+    let opaque = 0, blank = 0
+    if (W * H <= 16777216) for (let i = 0; i < doc.cols * doc.rows; i++) {
+      const al = alphaOf(i); let clear = false, ink = false
+      for (let k = 0; k < al.length; k++) { clear ||= al[k] === 0; ink ||= al[k] > 0; if (clear && ink) break }
+      if (!clear) opaque++; if (!ink) blank++
+    }
+    say(W * H > 16777216 ? 'Alpha check skipped for this large sheet.' :
+      [blank ? blank + ' empty frames' : '', opaque ? opaque + ' frames without fully transparent pixels' : ''].filter(Boolean).join(' · '))
+    save(); render()
+    for (const t of doc.attachments) loadAttImg(t.sha256)
+  }
+
+  // ---------- attachment images (kept on this device by SHA-256; the draft only stores the reference) ----------
+  const IMG = s => 'spitz.animation.img.' + s
+  function loadAttImg(s) {
+    if (attImgs[s]) return
+    let url; try { url = localStorage.getItem(IMG(s)) } catch {}
+    if (!url) return
+    const im = new Image(); im.onload = () => { attImgs[s] = im; buildAtt(); paint() }; im.src = url
+  }
+  async function addAttFile(file) {
+    try {
+      const buf = await file.arrayBuffer()
+      if (buf.byteLength > 3 * 1024 * 1024) throw Error('Use an attachment image under 3 MB.')
+      const s = await sha256(buf)
+      const url = await new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = no; fr.readAsDataURL(new Blob([buf], { type: file.type || 'image/png' })) })
+      const im = new Image(); im.src = url; await im.decode()
+      try { localStorage.setItem(IMG(s), url) } catch { say('This device is out of storage: the image works until you close, so export your JSON.') }
+      attImgs[s] = im
+      const existing = doc.attachments.find(t => t.sha256 === s)
+      if (existing) { attSel = existing.id; buildAtt(); syncAtt(); paint(); say(existing.name + ' is back.'); return }
+      const name = slug(file.name.replace(/\.[a-z0-9]+$/i, '')) || 'attachment'
+      const pointId = doc.pointTypes.some(t => t.id === 'held_object') ? 'held_object' : doc.pointTypes[0].id
+      const fit = Math.min(1, (w * 0.4) / Math.max(im.naturalWidth, im.naturalHeight))
+      change('', () => {
+        const t = { id: uid(), name, sha256: s, width: im.naturalWidth, height: im.naturalHeight, point: pointId,
+          anchor: { x: Math.floor(im.naturalWidth / 2), y: Math.floor(im.naturalHeight / 2) }, scale: +fit.toFixed(2),
+          behind: false, visible: true, leaveOnRelease: true, launch: { vx: 0, vy: 0, g: 0 } }
+        doc.attachments.push(t); attSel = t.id
+      })
+      say(`Attached ${name} to ${pointType(pointId).label}. Place that point on each frame (Points tab).`)
+    } catch (e) { say(e.message || String(e)) }
+  }
+
+  // ---------- export ----------
+  function exported() {
+    const d = JSON.parse(JSON.stringify(doc))
+    d.exportedAt = new Date().toISOString()
+    d.sequences = doc.sequences.map(s => ({
+      name: s.name, mode: s.mode,
+      releaseFrame: posOf(s, s.release) < 0 ? null : posOf(s, s.release),
+      loopStartFrame: posOf(s, s.loopStart) < 0 ? null : posOf(s, s.loopStart),
+      loopEndFrame: posOf(s, s.loopEnd) < 0 ? null : posOf(s, s.loopEnd),
+      durationMs: s.frames.filter(f => !f.excluded).reduce((t, f) => t + f.ms, 0),
+      frames: s.frames.map(f => {
+        const c = doc.cells[f.cell], pts = {}
+        for (const [k, p] of Object.entries(c.points)) pts[k] = { x: p.x + c.offset.x, y: p.y + c.offset.y }
+        return { cell: f.cell, ms: f.ms, excluded: f.excluded, events: f.events.slice(), offset: { ...c.offset }, points: pts }
+      })
+    }))
+    d.howToUse = 'Draw cell N from the sheet at (offset.x, offset.y) inside a frameWidth x frameHeight box; sequence frame points are already aligned. Draw a point at its pixel centre (add 0.5). Attachments: put anchor on the point, scaled; after releaseFrame, a leaving attachment flies with launch (px/s, gravity px/s^2) and the game takes over. Mirror x with the sprite.'
+    return d
+  }
+
+  // ---------- events ----------
+  $('size').textContent = W + ' × ' + H + ' px · left to right, then down'
+  sources.forEach((p, i) => {
+    if (p.match && p.sha !== sha && p.img.naturalWidth === W && p.img.naturalHeight === H) {
+      $('source').add(new Option('Source ' + (i + 1) + ' · ' + p.sha.slice(0, 7), String(i))); $('compare').hidden = false
     }
   })
-  $('slice').onclick=()=>slice(+$('cols').value,+$('rows').value)
-  $('prev').onclick=()=>go(index-1);$('next').onclick=()=>go(index+1)
-  $('toggle').onclick=()=>timer===null?tick():stop()
-  $('rate').onchange=()=>{if(timer!==null){stop();tick()}}
-  for(const id of ['source','anchor','guides','bg','onion'])$(id).onchange=paint
-  $('ms').onfocus=stop
-  function timing(all){
-    stop()
-    const ms=+$('ms').value
-    if(durationOK(ms)) {
-      const targets=all?frames:[frames[index]]
-      targets.forEach(f=>f.ms=ms)
+  // tabs
+  const tab = name => {
+    root.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === name))
+    root.querySelectorAll('[data-panel]').forEach(p => p.classList.toggle('on', p.dataset.panel === name))
+    try { localStorage.setItem('spitz.animation.tab', name) } catch {}
+  }
+  root.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => tab(b.dataset.tab))
+  let lastTab = 'frame'; try { lastTab = localStorage.getItem('spitz.animation.tab') || 'frame' } catch {}
+  tab(root.querySelector(`[data-tab="${lastTab}"]`) ? lastTab : 'frame')
+
+  $('slice').onclick = () => slice(+$('cols').value, +$('rows').value)
+  $('prev').onclick = () => go(index - 1); $('next').onclick = () => go(index + 1)
+  $('toggle').onclick = () => playing ? stop() : play()
+  $('undo').onclick = undo; $('redo').onclick = redo
+  for (const id of ['source', 'guides', 'onion', 'onext', 'oalpha']) $(id).oninput = () => paint()
+  $('anchor').onchange = () => { sync(); paint() }
+  $('bg').onchange = () => { $('stage').className = $('bg').value }
+  $('tap').onchange = () => cv.classList.toggle('pan', $('tap').value === 'pan')
+  $('ms').onfocus = stop
+  const timing = all => {
+    const ms = +$('ms').value
+    if (!durationOK(ms)) { say('Enter 10–60000 whole milliseconds.'); sync(); return }
+    change(all ? '' : 'ms', () => { (all ? seq().frames : [cur()]).forEach(f => f.ms = ms) })
+  }
+  $('ms').onchange = () => timing(false); $('all').onclick = () => timing(true)
+
+  // timeline edits
+  const move = (from, to) => change('', () => {
+    const fr = seq().frames, [f] = fr.splice(from, 1); fr.splice(to, 0, f); index = to
+  })
+  $('mleft').onclick = () => index > 0 && move(index, index - 1)
+  $('mright').onclick = () => index < seq().frames.length - 1 && move(index, index + 1)
+  $('dup').onclick = () => {
+    if (seq().frames.length >= MAX_SEQ_FRAMES) return say('A sequence holds up to ' + MAX_SEQ_FRAMES + ' frames.')
+    change('', () => { const f = cur(); seq().frames.splice(index + 1, 0, { ...f, id: uid(), events: f.events.slice() }); index++ })
+  }
+  $('excl').onclick = () => {
+    const f = cur()
+    if (!f.excluded && active(seq()).length === 1) return say('Keep at least one frame playing.')
+    change('', () => { f.excluded = !f.excluded })
+  }
+  const marker = k => change('', () => { const s = seq(), f = cur(); s[k] = s[k] === f.id ? null : f.id })
+  $('release').onclick = () => marker('release'); $('lstart').onclick = () => marker('loopStart'); $('lend').onclick = () => marker('loopEnd')
+  $('evpick').onchange = () => { $('evname').hidden = $('evpick').value !== '*'; if (!$('evname').hidden) $('evname').focus() }
+  $('evadd').onclick = () => {
+    const name = $('evpick').value === '*' ? slug($('evname').value) : $('evpick').value
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) return say('Event names use letters, numbers and _ and start with a letter.')
+    if (cur().events.includes(name)) return say(name + ' is already on this frame.')
+    if (cur().events.length >= 12) return say('Up to 12 events on one frame.')
+    $('evname').value = ''; change('', () => cur().events.push(name))
+  }
+
+  // sequences
+  $('seq').onchange = () => { stop(); seqI = +$('seq').value; index = 0; render() }
+  $('mode').onchange = () => change('', () => { seq().mode = $('mode').value })
+  $('seqmenu').onclick = () => {
+    const open = $('seqform').hidden
+    $('seqform').hidden = !open; $('seqmenu').setAttribute('aria-expanded', open)
+    if (open) { $('seqname').value = seq().name; $('seqfrom').value = 1; $('seqto').value = doc.cols * doc.rows }
+  }
+  const nameOK = (n, except) => {
+    if (!n) { say('Give the sequence a name (letters, numbers, _).'); return false }
+    if (doc.sequences.some((s, i) => s.name === n && i !== except)) { say('There is already a sequence called ' + n + '.'); return false }
+    return true
+  }
+  $('seqrename').onclick = () => { const n = slug($('seqname').value); if (nameOK(n, seqI)) change('', () => { seq().name = n }) }
+  $('seqnew').onclick = () => {
+    const total = doc.cols * doc.rows, a0 = +$('seqfrom').value, b0 = +$('seqto').value
+    if (![a0, b0].every(v => Number.isInteger(v) && v >= 1 && v <= total)) return say(`Frames go from 1 to ${total}.`)
+    let n = slug($('seqname').value); if (!n || n === seq().name) n = 'sequence_' + (doc.sequences.length + 1)
+    if (!nameOK(n)) return
+    if (doc.sequences.length >= 32) return say('Up to 32 sequences per sheet.')
+    const step = b0 >= a0 ? 1 : -1, cells = []
+    for (let c = a0; c !== b0 + step; c += step) cells.push(c - 1)
+    change('', () => {
+      doc.sequences.push({ id: uid(), name: n, mode: 'loop', loopStart: null, loopEnd: null, release: null,
+        frames: cells.map(c => ({ id: uid(), cell: c, ms: seq().frames.find(f => f.cell === c)?.ms || 100, excluded: false, events: [] })) })
+      seqI = doc.sequences.length - 1; index = 0
+    })
+    say(`Made ${n} with ${cells.length} frames.`)
+  }
+  $('seqcopy').onclick = () => {
+    let n = slug($('seqname').value); if (!n || n === seq().name) n = seq().name + '_copy'
+    if (!nameOK(n)) return
+    change('', () => {
+      const s = JSON.parse(JSON.stringify(seq())), map = {}
+      s.frames.forEach(f => { const id = uid(); map[f.id] = id; f.id = id })
+      for (const k of ['release', 'loopStart', 'loopEnd']) s[k] = s[k] && map[s[k]]
+      s.id = uid(); s.name = n; doc.sequences.push(s); seqI = doc.sequences.length - 1; index = 0
+    })
+  }
+  let delArmed = false
+  $('seqdel').onclick = () => {
+    if (doc.sequences.length === 1) return say('A sheet keeps at least one sequence.')
+    if (!delArmed) { delArmed = true; say(`Tap Delete again to remove ${seq().name}. Undo brings it back.`); return }
+    delArmed = false; change('', () => { doc.sequences.splice(seqI, 1); seqI = 0; index = 0 })
+  }
+
+  // points
+  const placePoint = (wx, wy) => {
+    const c = cellOf(cur()), id = $('anchor').value
+    const x = Math.floor(wx) - c.offset.x, y = Math.floor(wy) - c.offset.y
+    change('place:' + id + ':' + index, () => { c.points[id] = { x: Math.max(0, Math.min(w - 1, x)), y: Math.max(0, Math.min(h - 1, y)) } })
+  }
+  $('clear').onclick = () => change('', () => { delete cellOf(cur()).points[$('anchor').value] })
+  $('copyprev').onclick = () => {
+    if (index === 0) return say('This is the first frame.')
+    const id = $('anchor').value, p = aligned(seq().frames[index - 1], id)
+    if (!p) return say('The previous frame has no ' + pointType(id).label + '.')
+    const c = cellOf(cur())
+    change('', () => { c.points[id] = { x: Math.max(0, Math.min(w - 1, p.x - c.offset.x)), y: Math.max(0, Math.min(h - 1, p.y - c.offset.y)) } })
+  }
+  $('feet').onclick = () => {
+    let set = 0, skipped = 0
+    const plan = doc.cells.map((c, i) => {
+      const ft = feet(i); if (!ft || !ft.reliable) { skipped++; return null }
+      const mid = p => Math.round((p[0] + p[1]) / 2), [l, r] = ft.patches.length === 2 ? ft.patches : [ft.patches[0], ft.patches[0]]
+      return { left: { x: mid(l), y: ft.y }, right: { x: mid(r), y: ft.y } }
+    })
+    change('', () => plan.forEach((p, i) => {
+      if (!p) return
+      const pts = doc.cells[i].points
+      if (!pts.left_foot && pointType('left_foot')) { pts.left_foot = p.left; set++ }
+      if (!pts.right_foot && pointType('right_foot')) { pts.right_foot = p.right; set++ }
+    }))
+    say(`Feet found on ${plan.filter(Boolean).length} of ${plan.length} cells (${set} points set, existing points kept). ` +
+      (skipped ? `${skipped} cells skipped: no clear contact patch, or the art touches the bottom edge. ` : '') + 'Left and right are as seen on screen.')
+  }
+  $('ptadd').onclick = () => {
+    const label = $('ptname').value.trim().slice(0, 30), id = slug(label)
+    if (!id) return say('Name the point, e.g. helmet or cape_top.')
+    if (doc.pointTypes.some(t => t.id === id)) return say('There is already a point called ' + id + '.')
+    if (doc.pointTypes.length >= 24) return say('Up to 24 point types.')
+    $('ptname').value = ''
+    change('', () => doc.pointTypes.push({ id, label, color: CUSTOM_COLORS[doc.pointTypes.length % CUSTOM_COLORS.length], custom: true }))
+    $('anchor').value = id; sync(); paint()
+  }
+  $('ptdel').onclick = () => {
+    const id = $('anchor').value
+    if (doc.attachments.some(t => t.point === id)) return say('An attachment follows this point. Move it to another point first.')
+    change('', () => { doc.pointTypes = doc.pointTypes.filter(t => t.id !== id); doc.cells.forEach(c => delete c.points[id]) })
+  }
+
+  // alignment
+  const intIn = id => { const v = $(id).value; return v === '' ? null : Math.round(+v) }
+  $('ground').onchange = () => change('ground', () => { const v = intIn('ground'); doc.groundY = v === null ? null : Math.max(-h, Math.min(2 * h, v)) })
+  const pivotIn = () => change('pivot', () => { const x = intIn('pvx'), y = intIn('pvy'); doc.pivot = x === null || y === null ? null : { x, y } })
+  $('pvx').onchange = pivotIn; $('pvy').onchange = pivotIn
+  $('pvclear').onclick = () => change('', () => { doc.pivot = null })
+  const offsetIn = () => change('offset:' + index, () => { const c = cellOf(cur()); c.offset = { x: Math.max(-w, Math.min(w, intIn('ox') ?? 0)), y: Math.max(-h, Math.min(h, intIn('oy') ?? 0)) } })
+  $('ox').onchange = offsetIn; $('oy').onchange = offsetIn
+  root.querySelectorAll('[data-nudge]').forEach(b => b.onclick = () => {
+    const [dx, dy] = b.dataset.nudge.split(',').map(Number)
+    change('offset:' + index, () => { const o = cellOf(cur()).offset; o.x = Math.max(-w, Math.min(w, o.x + dx)); o.y = Math.max(-h, Math.min(h, o.y + dy)) })
+  })
+  const snap = cells => {
+    if (doc.groundY === null) return say('Set the ground line first (Ground Y, or Tap on preview: Sets the ground line).')
+    let moved = 0, skipped = 0
+    const plan = cells.map(i => { const ft = feet(i); if (!ft) { skipped++; return null } return doc.groundY - ft.y })
+    change('', () => cells.forEach((i, k) => { if (plan[k] === null) return; if (doc.cells[i].offset.y !== plan[k]) moved++; doc.cells[i].offset.y = plan[k] }))
+    say(`${moved} frame${moved === 1 ? '' : 's'} moved so the lowest pixel sits on the ground line` + (skipped ? `, ${skipped} empty skipped` : '') + '. Jump frames should stay in the air: undo or reset their Y if needed.')
+  }
+  $('snap').onclick = () => snap([cur().cell])
+  $('snapall').onclick = () => snap([...new Set(seq().frames.map(f => f.cell))])
+
+  // attachments
+  $('attfile').onchange = e => { const f = e.target.files[0]; if (f) addAttFile(f); e.target.value = '' }
+  const editAtt = (label, fn) => { const t = doc.attachments.find(x => x.id === attSel); if (t) change(label, () => fn(t)) }
+  $('attpoint').onchange = () => editAtt('', t => { t.point = $('attpoint').value })
+  $('attshow').onchange = () => editAtt('', t => { t.visible = $('attshow').checked })
+  $('attbehind').onchange = () => editAtt('', t => { t.behind = $('attbehind').checked })
+  $('attleave').onchange = () => editAtt('', t => { t.leaveOnRelease = $('attleave').checked })
+  const num = (id, lo, hi, d) => { const v = +$(id).value; return Number.isFinite(v) && $(id).value !== '' ? Math.max(lo, Math.min(hi, v)) : d }
+  $('attax').onchange = $('attay').onchange = () => editAtt('grip', t => { t.anchor = { x: Math.round(num('attax', -t.width, 2 * t.width, t.anchor.x)), y: Math.round(num('attay', -t.height, 2 * t.height, t.anchor.y)) } })
+  $('attscale').onchange = () => editAtt('scale', t => { t.scale = +num('attscale', 0.05, 8, t.scale).toFixed(3) })
+  $('attvx').onchange = $('attvy').onchange = $('attg').onchange = () => editAtt('launch', t => {
+    t.launch = { vx: Math.round(num('attvx', -100000, 100000, t.launch.vx)), vy: Math.round(num('attvy', -100000, 100000, t.launch.vy)), g: Math.round(num('attg', -100000, 100000, t.launch.g)) }
+  })
+  $('attauto').onclick = () => {
+    const t = doc.attachments.find(x => x.id === attSel), s = seq(), rel = posOf(s, s.release)
+    if (!t) return
+    if (rel < 1) return say('Mark a release frame (Frame tab) after at least one other frame first.')
+    const p1 = aligned(s.frames[rel], t.point), p0 = aligned(s.frames[rel - 1], t.point)
+    if (!p0 || !p1) return say(`Place ${pointType(t.point)?.label} on frames ${rel} and ${rel + 1} first.`)
+    const sec = s.frames[rel - 1].ms / 1000
+    editAtt('', t => { t.launch = { vx: Math.round((p1.x - p0.x) / sec), vy: Math.round((p1.y - p0.y) / sec), g: t.launch.g || Math.round(h * 6) } })
+    say('Launch speed copied from the point\'s last move before release. Tune it, then play the sequence.')
+  }
+  $('attdel').onclick = () => { const id = attSel; attSel = null; change('', () => { doc.attachments = doc.attachments.filter(t => t.id !== id) }) }
+
+  // import / export
+  $('import').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return
+    try {
+      const d = JSON.parse(await f.text())
+      const back = d && d.version === 2 && Array.isArray(d.cells) ? d : null
+      if (!back) throw Error('That file is not an Animation Studio draft.')
+      if (back.sha256 !== sha) throw Error('That draft belongs to a different sheet (SHA-256 does not match).')
+      // an export carries index-based sequences: rebuild ids
+      const seqs = back.sequences.map(s => {
+        const frames = s.frames.map(fr => ({ id: fr.id || uid(), cell: fr.cell, ms: fr.ms, excluded: !!fr.excluded, events: (fr.events || []).slice() }))
+        const at = (k, i) => s[k] !== undefined ? s[k] : (Number.isInteger(s[i]) && frames[s[i]] ? frames[s[i]].id : null)
+        return { id: s.id || uid(), name: slug(s.name) || 'main', mode: s.mode, frames, release: at('release', 'releaseFrame'), loopStart: at('loopStart', 'loopStartFrame'), loopEnd: at('loopEnd', 'loopEndFrame') }
+      })
+      const next = { ...back, sequences: seqs }
+      delete next.exportedAt; delete next.howToUse
+      if (!checkDoc(next)) throw Error('That draft has values this editor can\'t use.')
+      change('', () => { doc = next; seqI = 0; index = 0 })
+      next.attachments.forEach(t => loadAttImg(t.sha256))
+      say('Draft imported. Undo puts the old one back.')
+    } catch (err) { say(err.message || String(err)) }
+  }
+  $('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(JSON.stringify(exported(), null, 2)); $('save').textContent = 'JSON copied' }
+    catch { $('save').textContent = 'Copy blocked here · use Export' }
+  }
+  $('export').onclick = () => {
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(exported(), null, 2)], { type: 'application/json' }))
+    link.download = 'animation-' + sha.slice(0, 12) + '.json'; link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+  }
+
+  // stage: tap/drag places, pinch or Pan only zooms and pans, wheel zooms
+  const ptrs = new Map(); let gesture = null
+  const placeBy = e => {
+    const p = toWorld(e.clientX, e.clientY), t = $('tap').value
+    if (t === 'point') placePoint(p.x, p.y)
+    else if (t === 'ground') change('ground', () => { doc.groundY = Math.floor(p.y) })
+    else if (t === 'pivot') change('pivot', () => { doc.pivot = { x: Math.floor(p.x), y: Math.floor(p.y) } })
+  }
+  cv.onpointerdown = e => {
+    stop(); cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (ptrs.size === 1) {
+      const panning = $('tap').value === 'pan' || e.button === 1 || e.shiftKey
+      gesture = { kind: panning ? 'pan' : 'place', x: e.clientX, y: e.clientY, px: view.px, py: view.py, before: JSON.stringify(doc), hist: hist.length }
+      if (!panning) placeBy(e)
+    } else if (ptrs.size === 2) {
+      // second finger: undo the placement the first finger made, then pinch
+      if (gesture?.kind === 'place' && gesture.before !== JSON.stringify(doc)) { doc = JSON.parse(gesture.before); hist.length = gesture.hist; lastLabel = ''; save(); render() }
+      const [p1, p2] = [...ptrs.values()]
+      gesture = { kind: 'pinch', d: Math.hypot(p1.x - p2.x, p1.y - p2.y), zoom: view.zoom, mx: (p1.x + p2.x) / 2, my: (p1.y + p2.y) / 2, px: view.px, py: view.py }
     }
-    else $('notice').textContent='Enter 10–60000 whole milliseconds.'
-    save();paint()
   }
-  $('ms').onchange=()=>timing(false);$('all').onclick=()=>timing(true)
-  cv.onpointerdown=e=>{
-    stop()
-    const rect=cv.getBoundingClientRect()
-    frames[index].points[$('anchor').value]={
-      x:Math.max(0,Math.min(w-1,Math.floor((e.clientX-rect.left)*w/rect.width))),
-      y:Math.max(0,Math.min(h-1,Math.floor((e.clientY-rect.top)*h/rect.height)))}
-    save();paint()
+  cv.onpointermove = e => {
+    if (!ptrs.has(e.pointerId)) return
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (!gesture) return
+    if (gesture.kind === 'place') placeBy(e)
+    else if (gesture.kind === 'pan') { view.px = gesture.px + e.clientX - gesture.x; view.py = gesture.py + e.clientY - gesture.y; paint() }
+    else if (gesture.kind === 'pinch' && ptrs.size >= 2) {
+      const [p1, p2] = [...ptrs.values()], d = Math.hypot(p1.x - p2.x, p1.y - p2.y), mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2
+      view.px = gesture.px + mx - gesture.mx; view.py = gesture.py + my - gesture.my
+      zoomAt(gesture.zoom * d / Math.max(1, gesture.d), mx, my)
+    }
   }
-  $('clear').onclick=()=>{stop();delete frames[index].points[$('anchor').value];save();paint()}
-  $('release').onclick=()=>{stop();release=release===index?null:index;save();paint()}
-  $('export').onclick=()=>{
-    const link=document.createElement('a')
-    link.href=URL.createObjectURL(new Blob([JSON.stringify(save(),null,2)],{type:'application/json'}))
-    link.download='animation-'+sha.slice(0,12)+'.json';link.click()
-    setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+  cv.onpointerup = cv.onpointercancel = e => { ptrs.delete(e.pointerId); if (!ptrs.size) gesture = null; else if (gesture?.kind === 'pinch') gesture = null }
+  cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(view.zoom * Math.exp(-e.deltaY / 400), e.clientX, e.clientY) }, { passive: false })
+  const stageMid = () => { const r = cv.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] }
+  $('zin').onclick = () => zoomAt(view.zoom * 1.5, ...stageMid())
+  $('zout').onclick = () => zoomAt(view.zoom / 1.5, ...stageMid())
+  $('zfit').onclick = () => { view.zoom = 1; view.px = view.py = 0; paint() }
+
+  // strip: tap selects; drag reorders (mouse: drag; touch: hold ~0.3 s, then drag)
+  const strip = $('strip'); let drag = null, eatClick = false
+  const dropAt = x => { const bs = [...strip.children]; for (let i = 0; i < bs.length; i++) { const r = bs[i].getBoundingClientRect(); if (x < r.left + r.width / 2) return i } return bs.length }
+  const marks = t => [...strip.children].forEach((b, i) => { b.classList.toggle('drop-before', t === i && t !== drag.i && t !== drag.i + 1); b.classList.toggle('drop-after', t === strip.children.length && i === t - 1 && drag.i !== t - 1) })
+  const clearMarks = () => [...strip.children].forEach(b => b.classList.remove('drop-before', 'drop-after', 'lift'))
+  strip.addEventListener('pointerdown', e => {
+    const b = e.target.closest('button[data-i]'); if (!b) return
+    drag = { i: +b.dataset.i, x: e.clientX, y: e.clientY, id: e.pointerId, on: false, touch: e.pointerType !== 'mouse', b, to: null }
+    if (drag.touch) drag.t = setTimeout(() => { if (drag) { stop(); drag.on = true; b.classList.add('lift'); navigator.vibrate?.(10) } }, 320)
+  })
+  strip.addEventListener('touchmove', e => { if (drag?.on) e.preventDefault() }, { passive: false })
+  strip.addEventListener('contextmenu', e => { if (drag) e.preventDefault() })
+  strip.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return
+    if (!drag.on) {
+      const moved = Math.hypot(e.clientX - drag.x, e.clientY - drag.y)
+      if (drag.touch) { if (moved > 8) { clearTimeout(drag.t); drag = null } return }
+      if (moved < 6) return
+      stop(); drag.on = true; drag.b.classList.add('lift'); strip.setPointerCapture(e.pointerId)
+    }
+    drag.to = dropAt(e.clientX); marks(drag.to)
+    const r = strip.getBoundingClientRect()
+    if (e.clientX < r.left + 30) strip.scrollLeft -= 12; else if (e.clientX > r.right - 30) strip.scrollLeft += 12
+  })
+  const endDrag = e => {
+    if (!drag || e.pointerId !== drag.id) return
+    clearTimeout(drag.t)
+    if (drag.on) {
+      eatClick = true; clearMarks()
+      const from = drag.i, to = drag.to === null ? from : (drag.to > from ? drag.to - 1 : drag.to)
+      if (to !== from && e.type === 'pointerup') move(from, to)
+    }
+    drag = null
   }
-  $('copy').onclick=async()=>{
-    try{await navigator.clipboard.writeText(JSON.stringify(save(),null,2));$('save').textContent='JSON copied'}
-    catch{$('save').textContent='Copy blocked here · use Export'}
-  }
-  $('close').onclick=()=>dlg.close()
-  dlg.onkeydown=e=>{
-    if(e.target.matches('input,select,button') && e.key===' ')return
-    if(e.target.matches('input,select'))return
-    if(['ArrowLeft','ArrowRight',' '].includes(e.key)){
+  strip.addEventListener('pointerup', endDrag); strip.addEventListener('pointercancel', endDrag)
+  strip.addEventListener('click', e => {
+    const b = e.target.closest('button[data-i]'); if (!b) return
+    if (eatClick) { eatClick = false; return }
+    go(+b.dataset.i)
+  })
+
+  $('close').onclick = () => dlg.close()
+  dlg.onkeydown = e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return }
+    if (e.target.matches('input,select,textarea')) return
+    if (e.target.matches('button') && e.key === ' ') return
+    if (['ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
       e.preventDefault()
-      if(e.key===' ')$('toggle').click()
-      else go(index+(e.key==='ArrowRight'?1:-1))
+      if (e.key === ' ') $('toggle').click(); else go(index + (e.key === 'ArrowRight' ? 1 : -1))
     }
   }
-  let draft
-  try{
-    const d=JSON.parse(localStorage.getItem(key))
-    if(d && d.version===1 && d.sha256===sha && valid(d.cols,d.rows) && Array.isArray(d.frames) &&
-      d.frames.length===d.cols*d.rows && (d.releaseFrameZeroBased===null ||
-      (Number.isInteger(d.releaseFrameZeroBased) && d.releaseFrameZeroBased>=0 && d.releaseFrameZeroBased<d.frames.length)) &&
-      d.frames.every(f=>durationOK(f.ms) && f.points && !Array.isArray(f.points) && typeof f.points==='object' &&
-        Object.entries(f.points).every(([n,p])=>names.includes(n) && Number.isInteger(p.x) && Number.isInteger(p.y) &&
-          p.x>=0 && p.x<W/d.cols && p.y>=0 && p.y<H/d.rows)))draft=d
-  }catch{}
-  $('from').textContent=(a.id?'Sprite Drop · '+(a.original_name||a.file_name||a.id):'Local file'+(a.original_name?' · '+a.original_name:''))+' · '+sha.slice(0,12)
+
+  // ---------- open ----------
+  let draft = null
+  try { const d = JSON.parse(localStorage.getItem(KEY)); if (checkDoc(d)) draft = d } catch {}
+  if (!draft) try { draft = fromV1(JSON.parse(localStorage.getItem(OLD))) } catch {}
+  $('from').textContent = (a.id ? 'Sprite Drop · ' + (a.original_name || a.file_name || a.id) : 'Local file' + (a.original_name ? ' · ' + a.original_name : '')) + ' · ' + sha.slice(0, 12)
   // iPhone: the page behind must not scroll while the editor is open
-  const lock=[document.documentElement.style.overflow,document.body.style.overflow]
-  document.documentElement.style.overflow=document.body.style.overflow='hidden'
+  const lock = [document.documentElement.style.overflow, document.body.style.overflow]
+  document.documentElement.style.overflow = document.body.style.overflow = 'hidden'
   dlg.showModal()
-  const c=W/initial?.frame_w,r=H/initial?.frame_h
-  if(draft)slice(draft.cols,draft.rows,draft)
-  else if(valid(c,r))slice(c,r)
-  else slice(1,1)
-  const observer=new ResizeObserver(()=>{if(dlg.open)paint()})
+  const c = W / initial?.frame_w, r = H / initial?.frame_h
+  if (draft) slice(draft.cols, draft.rows, draft)
+  else if (valid(c, r)) slice(c, r)
+  else slice(1, 1)
+  const observer = new ResizeObserver(() => { if (dlg.open) paint() })
   observer.observe($('stage'))
-  dlg.onclose=()=>{stop();observer.disconnect();host.remove()
-    document.documentElement.style.overflow=lock[0];document.body.style.overflow=lock[1]
-    if(typeof pic.onClose==='function')pic.onClose()}
+  dlg.onclose = () => {
+    stop(); observer.disconnect(); host.remove()
+    document.documentElement.style.overflow = lock[0]; document.body.style.overflow = lock[1]
+    if (typeof pic.onClose === 'function') pic.onClose()
+  }
+  // for tests and future tools (P2/P3 read the same document)
+  return { get doc() { return doc }, get index() { return index }, get sequence() { return seqI }, exported, close: () => dlg.close(),
+    attPos: id => { const t = doc.attachments.find(x => x.id === id); return t ? attPos(t) : null }, go }
 }
+window.animationStudio.sha256 = sha256
+})()
