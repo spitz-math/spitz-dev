@@ -5,26 +5,68 @@ window.animationStudio = function (pic, sources = []) {
   document.body.append(host)
   root.innerHTML = `
 <style>
-*{box-sizing:border-box}dialog{color-scheme:dark;background:#101119;color:#f4f5fb;border:1px solid #353743;border-radius:20px;width:min(980px,97vw);max-width:none;max-height:96dvh;padding:20px;font:15px/1.45 system-ui;overscroll-behavior:contain}
-dialog::backdrop{background:#060710ed}header,.row,footer{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
-header,footer{justify-content:space-between}h1{font-size:24px;letter-spacing:-.8px;margin:0}small,p,label{color:#bec3d5;font-size:13px}small{font-weight:750;color:#20e6ae;letter-spacing:2px}p{margin:7px 0}
-button,input,select{color:inherit;background:#232634;border:1px solid #404455;border-radius:9px;padding:9px;font:inherit;min-height:41px;max-width:100%;accent-color:#20e6ae}
-button,select{cursor:pointer}button:hover,button[aria-pressed=true]{border-color:#20e6ae;color:#20e6ae}
-button.primary{background:#20e6ae;color:#08231a;border-color:transparent;font-weight:750}
-main{display:grid;grid-template-columns:minmax(0,1fr) 284px;gap:18px;margin:16px 0}
-section{min-width:0}aside{background:#191b26;padding:14px;border-radius:14px}
-aside .row{margin:8px 0 12px}input[type=number]{width:82px;display:block;font-size:16px}
-#stage{display:grid;place-items:center;background:#090a11;border-radius:13px;height:clamp(230px,43vh,470px);overflow:hidden}
-#view{display:block;cursor:crosshair;touch-action:none;image-rendering:pixelated}
-#bar{margin:12px 0}#count{margin-left:auto;font:14px monospace}
-#strip{display:flex;gap:6px;overflow:auto;padding:4px 0}#strip button{flex:none;padding:4px;font:12px monospace}
-#strip canvas{display:block;width:52px;height:48px;object-fit:contain;image-rendering:pixelated}
-#strip [aria-pressed=true]{background:#14332f}#strip .release{box-shadow:inset 0 -3px #ff892e}
-#notice{color:#ffb878}#point{color:#c897ff}hr{border:0;border-top:1px solid #353847;margin:16px 0}
-@media(max-width:720px){dialog{padding:12px}main{grid-template-columns:1fr;gap:10px}#stage{height:32dvh}h1{font-size:20px}.row{gap:6px}#bar button{padding:8px}#count{font-size:12px}}
+/* spitz.dev look: same tokens as the Art page (approve/index.html) */
+:host{--bg:#0B0C14;--panel:#161822;--panel2:#1D202E;--line:#35394A;--ink:#F2F0F8;--muted:#979BAC;--orange:#FF892E;--orange2:#FFAD74;--good:#8ED8B1;--warn:#E9BD70;--point:#C897FF}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+dialog{color-scheme:dark;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-top:2px solid var(--orange);border-radius:10px;width:min(1040px,97vw);max-width:none;max-height:96dvh;padding:16px 18px;font:14px/1.45 'JetBrains Mono',ui-monospace,monospace;overscroll-behavior:contain}
+dialog::backdrop{background:#060710ed}
+header,.row,footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+h1{font-size:19px;letter-spacing:-.02em;margin:0}
+small,p,label{color:var(--muted);font-size:12px}
+small{font-weight:700;color:var(--orange);letter-spacing:.12em}
+small.crumb b{color:var(--ink)}
+p{margin:6px 0}
+button,input,select{color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px 11px;font:inherit;min-height:40px;max-width:100%;accent-color:var(--orange)}
+button,select{cursor:pointer}
+button:hover,button[aria-pressed=true]{border-color:var(--orange);color:var(--orange2)}
+button.primary{background:transparent;border-color:var(--orange);color:var(--orange);font-weight:700}
+button.primary:hover{background:var(--orange);color:#140a02}
+input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:-4px;margin:0 4px 0 0}
+label:has(input[type=checkbox]){display:inline-flex;align-items:center;min-height:40px;padding:0 4px;color:var(--ink)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:16px;margin:14px 0}
+section{min-width:0}
+aside{background:var(--panel);border:1px solid var(--line);padding:12px;border-radius:8px}
+aside .row{margin:8px 0 12px}
+input[type=number]{width:86px;display:block;font-size:16px}
+#stage{display:grid;place-items:center;background:#06070c;border:1px solid var(--line);border-radius:8px;height:clamp(230px,45vh,480px);overflow:hidden}
+#view{display:block;cursor:crosshair;touch-action:none;image-rendering:pixelated;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#bar{margin:10px 0}
+#bar #toggle{min-width:84px}
+#count{margin-left:auto;font-size:13px;color:var(--ink)}
+#strip{display:flex;gap:6px;overflow-x:auto;padding:4px 0 6px;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
+#strip button{flex:none;padding:4px;font-size:11px;scroll-snap-align:start;color:var(--muted)}
+#strip canvas{display:block;width:52px;height:48px;object-fit:contain;image-rendering:pixelated;background:repeating-conic-gradient(#2a2d3b 0 25%,#1c1e29 0 50%) 0 0/10px 10px;border-radius:3px}
+#strip [aria-pressed=true]{background:#2a1a0c;color:var(--orange2)}
+#strip .release{box-shadow:inset 0 -3px var(--orange)}
+#notice{color:var(--warn)}
+#point{color:var(--point)}
+#save{color:var(--good);font-weight:600;font-size:12px}
+hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+footer .row{justify-content:flex-end}
+@media(max-width:720px){
+  dialog{width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border-left:0;border-right:0;margin:0;
+    padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+  main{grid-template-columns:1fr;gap:10px;margin:10px 0}
+  /* the preview stays pinned at the top while the controls scroll under it */
+  #stage{height:34dvh;position:sticky;top:calc(-1 * max(10px,env(safe-area-inset-top)));z-index:2;box-shadow:0 8px 12px -6px #000}
+  h1{font-size:17px}
+  header{flex-wrap:nowrap;align-items:flex-start}
+  header p{margin:2px 0 0;overflow-wrap:anywhere}
+  footer{flex-wrap:nowrap}
+  footer p{display:none}
+  footer .row{flex-wrap:nowrap}
+  #save{font-size:11px}
+  header button,footer button{white-space:nowrap;padding:8px 10px;flex:none}
+  .row{gap:6px}
+  button,select{min-height:44px}
+  #bar button{padding:8px 12px}
+  #count{font-size:12px}
+  footer{position:sticky;bottom:calc(-1 * max(12px,env(safe-area-inset-bottom)));background:var(--bg);border-top:1px solid var(--line);padding:8px 0 max(4px,env(safe-area-inset-bottom))}
+}
 </style>
 <dialog aria-label="Animation Studio">
-<header><div><small>spitz.dev / ART</small><h1>Animation Studio</h1></div><button id="close">Close ×</button></header>
+<header><div><small class="crumb">spitz<b>.dev</b> / ART</small><h1>Animation Studio</h1><p id="from"></p></div><button id="close">Close ×</button></header>
 <main><section>
 <div id="stage"><canvas id="view" aria-label="Frame preview. Tap to mark an attachment."></canvas></div>
 <div class="row" id="bar"><button id="prev" aria-label="Previous frame">◀</button><button id="toggle" class="primary">Play</button><button id="next" aria-label="Next frame">▶</button>
@@ -43,7 +85,7 @@ aside .row{margin:8px 0 12px}input[type=number]{width:82px;display:block;font-si
 <p>Tap the preview to place this point.</p><p id="point"></p>
 <div class="row"><button id="clear">Clear point</button><button id="release">Ball release</button></div>
 </aside></main>
-<footer><div><strong id="save"></strong><p>Preview edits only. Approval stays separate.</p></div><button class="primary" id="export">Export JSON ↓</button></footer>
+<footer><div><strong id="save"></strong><p>Preview edits only. Approval stays separate.</p></div><div class="row"><button id="copy">Copy JSON</button><button class="primary" id="export">Export JSON ↓</button></div></footer>
 </dialog>`
   const $ = id => root.getElementById(id)
   const dlg = root.querySelector('dialog'), cv = $('view'), ctx = cv.getContext('2d')
@@ -90,7 +132,7 @@ aside .row{margin:8px 0 12px}input[type=number]{width:82px;display:block;font-si
     const f=frames[index], point=f.points[$('anchor').value]
     if(point){
       ctx.beginPath();ctx.arc((point.x+.5)*x/w,(point.y+.5)*y/h,7,0,Math.PI*2)
-      ctx.strokeStyle='#13151d';ctx.lineWidth=5;ctx.stroke();ctx.strokeStyle='#ca8cff';ctx.lineWidth=3;ctx.stroke()
+      ctx.strokeStyle='#0B0C14';ctx.lineWidth=5;ctx.stroke();ctx.strokeStyle='#C897FF';ctx.lineWidth=3;ctx.stroke()
     }
     $('point').textContent=point?'x '+point.x+'   ·   y '+point.y:'No point set'
     $('count').textContent=(index+1)+' / '+frames.length
@@ -194,6 +236,10 @@ aside .row{margin:8px 0 12px}input[type=number]{width:82px;display:block;font-si
     link.download='animation-'+sha.slice(0,12)+'.json';link.click()
     setTimeout(()=>URL.revokeObjectURL(link.href),30000)
   }
+  $('copy').onclick=async()=>{
+    try{await navigator.clipboard.writeText(JSON.stringify(save(),null,2));$('save').textContent='JSON copied'}
+    catch{$('save').textContent='Copy blocked here · use Export'}
+  }
   $('close').onclick=()=>dlg.close()
   dlg.onkeydown=e=>{
     if(e.target.matches('input,select,button') && e.key===' ')return
@@ -214,6 +260,10 @@ aside .row{margin:8px 0 12px}input[type=number]{width:82px;display:block;font-si
         Object.entries(f.points).every(([n,p])=>names.includes(n) && Number.isInteger(p.x) && Number.isInteger(p.y) &&
           p.x>=0 && p.x<W/d.cols && p.y>=0 && p.y<H/d.rows)))draft=d
   }catch{}
+  $('from').textContent=(a.id?'Sprite Drop · '+(a.original_name||a.file_name||a.id):'Local file'+(a.original_name?' · '+a.original_name:''))+' · '+sha.slice(0,12)
+  // iPhone: the page behind must not scroll while the editor is open
+  const lock=[document.documentElement.style.overflow,document.body.style.overflow]
+  document.documentElement.style.overflow=document.body.style.overflow='hidden'
   dlg.showModal()
   const c=W/initial?.frame_w,r=H/initial?.frame_h
   if(draft)slice(draft.cols,draft.rows,draft)
@@ -221,5 +271,7 @@ aside .row{margin:8px 0 12px}input[type=number]{width:82px;display:block;font-si
   else slice(1,1)
   const observer=new ResizeObserver(()=>{if(dlg.open)paint()})
   observer.observe($('stage'))
-  dlg.onclose=()=>{stop();observer.disconnect();host.remove()}
+  dlg.onclose=()=>{stop();observer.disconnect();host.remove()
+    document.documentElement.style.overflow=lock[0];document.body.style.overflow=lock[1]
+    if(typeof pic.onClose==='function')pic.onClose()}
 }

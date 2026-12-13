@@ -245,6 +245,8 @@ async function review(id) {
         window.animationStudio(p, pics.slice(0, i))
       }
       document.getElementById('player').prepend(edit)
+      // links like ?id=…&studio=1 open the editor straight away (once)
+      if (params.get('studio') === '1' && i === pics.length - 1 && !window.__studioAuto) { window.__studioAuto = true; edit.click() }
     }
     const nat = document.getElementById('native'); nat.innerHTML = ''
     const im = new Image(); im.src = p.url; im.width = p.a.width; im.height = p.a.height; im.alt = 'actual size'; nat.appendChild(im)
@@ -361,7 +363,8 @@ async function queue() {
   const list = held.data || [], olds = (old && old.data) || []
   const urls = {}
   if (list.length) { const s = await sb.storage.from(STUDIO.bucket).createSignedUrls(list.map(x => x.path), 600); (s.data || []).forEach((u, i) => { urls[list[i].id] = u.signedUrl }) }
-  app.innerHTML = `<h1>${list.length ? `${list.length} picture${list.length > 1 ? 's' : ''} waiting for you` : 'Nothing waiting for you'}</h1>
+  app.innerHTML = `<p class="sub"><a href="../animation/">Animation Studio</a> · try a sprite sheet from your device. To edit a Sprite Drop file, open it below and tap Open Animation Studio.</p>
+    <h1>${list.length ? `${list.length} picture${list.length > 1 ? 's' : ''} waiting for you` : 'Nothing waiting for you'}</h1>
     <p class="sub">Nothing here can be used until you decide. Tap one to see the exact file.</p>
     ${list.map(x => `<a class="q" href="?id=${x.id}">${urls[x.id] ? `<img src="${urls[x.id]}" alt="">` : ''}<div><div>${esc(x.original_name || x.file_name)}</div><div class="sub">${x.width}x${x.height} · by ${esc(WHO[x.made_by] || x.made_by || 'unknown')} · ${ago(x.created_at)}</div></div></a>`).join('')}
     ${olds.length ? `<details class="old"><summary><h2 style="display:inline">OLDER PICTURES (${olds.length})</h2></summary>
