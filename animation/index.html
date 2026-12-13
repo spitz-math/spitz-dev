@@ -39,6 +39,7 @@ ul{ margin:6px 0; padding-left:18px; } li{ margin:3px 0; color:var(--muted); fon
   <div class="row">
     <label class="btn on" for="input">Open sheet…</label><input hidden type="file" accept="image/png,image/webp,image/jpeg,image/gif" id="input">
     <button class="btn" id="demo" type="button">Try the demo</button>
+    <button class="btn" id="shot" type="button">Jump shot + ball demo</button>
   </div>
   <p class="sub" id="status" role="status"></p>
   <div class="panel">
@@ -47,37 +48,11 @@ ul{ margin:6px 0; padding-left:18px; } li{ margin:3px 0; color:var(--muted); fon
   </div>
   <div class="panel">
     <h2>KEYS</h2>
-    <ul><li>Space plays or pauses, ← → step frames (outside text boxes).</li><li>Tap the preview to place the chosen point.</li><li>Drafts save on this device by the file's SHA-256. Export JSON to keep them.</li></ul>
+    <ul><li>Space plays or pauses, ← → step frames (outside text boxes). Ctrl+Z undoes, Ctrl+Shift+Z redoes.</li><li>Tap or drag on the preview to place the chosen point. Pinch or the wheel zooms; Pan only (Align) drags the view.</li><li>Drag a frame in the strip to reorder it. On a phone, hold it for a moment first.</li><li>Drafts save on this device by the file's SHA-256. Export JSON to keep them.</li></ul>
   </div>
 </main>
 <script>
-// SHA-256 of the file bytes. crypto.subtle only exists on secure pages, so there is a small fallback
-// (opening this page from a file or a plain http address on a phone must still work).
-async function sha256(buf) {
-  if (window.crypto && crypto.subtle) {
-    const h = await crypto.subtle.digest('SHA-256', buf)
-    return Array.from(new Uint8Array(h), n => n.toString(16).padStart(2, '0')).join('')
-  }
-  const K = new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2])
-  const src = new Uint8Array(buf), len = src.length, total = ((len + 9 + 63) >> 6) << 6
-  const m = new Uint8Array(total); m.set(src); m[len] = 0x80
-  const dv = new DataView(m.buffer); dv.setUint32(total - 8, Math.floor(len / 0x20000000)); dv.setUint32(total - 4, (len << 3) >>> 0)
-  const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]), w = new Uint32Array(64)
-  const r = (x, n) => (x >>> n) | (x << (32 - n))
-  for (let o = 0; o < total; o += 64) {
-    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4)
-    for (let i = 16; i < 64; i++) w[i] = (r(w[i-15],7) ^ r(w[i-15],18) ^ (w[i-15] >>> 3)) + w[i-16] + (r(w[i-2],17) ^ r(w[i-2],19) ^ (w[i-2] >>> 10)) + w[i-7]
-    let [a,b,c,d,e,f,g,h] = H
-    for (let i = 0; i < 64; i++) {
-      const t1 = (h + (r(e,6) ^ r(e,11) ^ r(e,25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0
-      const t2 = ((r(a,2) ^ r(a,13) ^ r(a,22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0
-      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0
-    }
-    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h
-  }
-  return Array.from(H, n => n.toString(16).padStart(8, '0')).join('')
-}
-
+const sha256 = window.animationStudio.sha256
 const status = document.getElementById('status')
 async function openSheet(file, anim) {
   status.className = 'sub'; status.textContent = 'Opening…'
@@ -89,13 +64,22 @@ async function openSheet(file, anim) {
     if (img.naturalWidth * img.naturalHeight > 16777216) throw Error('Use a sheet of 16 megapixels or less.')
     const sha = await sha256(buf)
     status.textContent = ''
-    window.animationStudio({ img, sha, a: { id: null, original_name: file.name || null, anim } })
+    window.studio = window.animationStudio({ img, sha, a: { id: null, original_name: file.name || null, anim } })
   } catch (e) { status.className = 'err'; status.textContent = e.message || String(e) }
 }
 document.getElementById('input').onchange = e => { const f = e.target.files[0]; if (f) openSheet(f); e.target.value = '' }
 
-// the demo: an eight-frame bouncing ball drawn here, so it works with no network
-function demo() {
+// toBlob can hand back null on some phones: then decode a data URL by hand (no fetch, so it works anywhere)
+const canvasBlob = c => new Promise(ok => c.toBlob(b => {
+  if (b) return ok(b)
+  const bin = atob(c.toDataURL('image/png').split(',')[1]), u = new Uint8Array(bin.length)
+  for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k)
+  ok(new Blob([u], { type: 'image/png' }))
+}, 'image/png'))
+const named = (b, name) => Object.assign(b, { name })
+
+// demo 1: an eight-frame bouncing ball drawn here, so it works with no network
+async function demo() {
   const sheet = document.createElement('canvas'); sheet.width = 1024; sheet.height = 128
   const g = sheet.getContext('2d')
   ;[27, 32, 46, 70, 102, 70, 46, 32].forEach((y, i) => {
@@ -108,14 +92,63 @@ function demo() {
     for (const d of [-1, 1]) { g.moveTo(-20, 18 * d); g.quadraticCurveTo(0, 0, 20, 18 * d) }
     g.stroke(); g.restore()
   })
-  // toBlob can hand back null on some phones: fall back to a data URL so the demo always starts
-  sheet.toBlob(b => {
-    if (b) return openSheet(Object.assign(b, { name: 'demo-bounce.png' }), { frame_w: 128, frame_h: 128, frame_ms: 100 })
-    fetch(sheet.toDataURL('image/png')).then(r => r.blob()).then(x => openSheet(Object.assign(x, { name: 'demo-bounce.png' }), { frame_w: 128, frame_h: 128, frame_ms: 100 }))
-  }, 'image/png')
+  openSheet(named(await canvasBlob(sheet), 'demo-bounce.png'), { frame_w: 128, frame_h: 128, frame_ms: 100 })
+}
+
+// demo 2: a code-drawn player taking a jump shot, with a SEPARATE ball image attached to the right hand.
+// The character sheet has no ball in it: the ball rides the hand point until the release frame, then flies.
+const POSES = [ // name, body lift, right hand (frame px), ms, events
+  ['idle', 0, [80, 76], 160, []], ['gather', 5, [80, 70], 120, []], ['load', -4, [76, 50], 110, ['jump_start']],
+  ['rise', -16, [74, 34], 90, []], ['release', -22, [76, 18], 90, ['ball_release']], ['follow', -18, [82, 14], 120, []],
+  ['fall', -8, [84, 24], 110, []], ['land', 3, [80, 64], 160, ['land', 'foot_contact']]]
+async function shotDemo() {
+  const sheet = document.createElement('canvas'); sheet.width = 1024; sheet.height = 128
+  const g = sheet.getContext('2d'); g.lineCap = 'round'; g.lineJoin = 'round'
+  POSES.forEach(([, lift, [hx, hy]], i) => {
+    g.save(); g.translate(i * 128, 0)
+    const crouch = Math.max(0, lift), y0 = 74 + lift, feetY = lift < 0 ? 118 + lift : 118
+    g.strokeStyle = '#28162c'; g.lineWidth = 9
+    g.beginPath(); g.moveTo(58, y0 + 22); g.lineTo(56 - crouch, feetY - 8); g.lineTo(54, feetY - 2); g.moveTo(70, y0 + 22); g.lineTo(72 + crouch, feetY - 8); g.lineTo(74, feetY - 2); g.stroke()
+    g.strokeStyle = '#3d7bff'; g.lineWidth = 6
+    g.beginPath(); g.moveTo(58, y0 + 22); g.lineTo(56 - crouch, feetY - 8); g.lineTo(54, feetY - 2); g.moveTo(70, y0 + 22); g.lineTo(72 + crouch, feetY - 8); g.lineTo(74, feetY - 2); g.stroke()
+    g.fillStyle = '#28162c'; g.fillRect(47, feetY - 3, 12, 5); g.fillRect(70, feetY - 3, 12, 5)
+    g.fillStyle = '#ff5e75'; g.strokeStyle = '#28162c'; g.lineWidth = 3
+    g.beginPath(); g.roundRect(50, y0 - 6, 28, 30, 8); g.fill(); g.stroke()
+    g.fillStyle = '#f5c79e'; g.beginPath(); g.arc(64, y0 - 18, 13, 0, Math.PI * 2); g.fill(); g.stroke()
+    g.fillStyle = '#28162c'; g.fillRect(68, y0 - 21, 3, 4)
+    g.strokeStyle = '#28162c'; g.lineWidth = 7; g.beginPath(); g.moveTo(74, y0); g.lineTo(hx, hy); g.stroke()
+    g.strokeStyle = '#f5c79e'; g.lineWidth = 4; g.beginPath(); g.moveTo(74, y0); g.lineTo(hx, hy); g.stroke()
+    g.fillStyle = '#f5c79e'; g.beginPath(); g.arc(hx, hy, 4, 0, Math.PI * 2); g.fill(); g.lineWidth = 2; g.stroke()
+    g.restore()
+  })
+  const ball = document.createElement('canvas'); ball.width = 24; ball.height = 24
+  const b = ball.getContext('2d'); b.fillStyle = '#ff892e'; b.strokeStyle = '#28162c'; b.lineWidth = 2
+  b.beginPath(); b.arc(12, 12, 10.5, 0, Math.PI * 2); b.fill(); b.stroke(); b.clip()
+  b.beginPath(); b.moveTo(1, 12); b.lineTo(23, 12); b.moveTo(12, 1); b.lineTo(12, 23); b.moveTo(4, 3); b.quadraticCurveTo(12, 12, 4, 21); b.moveTo(20, 3); b.quadraticCurveTo(12, 12, 20, 21); b.stroke()
+  const sheetBlob = named(await canvasBlob(sheet), 'demo-jump-shot.png'), ballBlob = await canvasBlob(ball)
+  const sheetSha = await sha256(await sheetBlob.arrayBuffer()), ballBuf = await ballBlob.arrayBuffer(), ballSha = await sha256(ballBuf)
+  // first time only: a ready-made draft (points, sequence, release, events, ball). After that, the user's own edits load.
+  try {
+    if (!localStorage.getItem('spitz.animation.v2.' + sheetSha)) {
+      localStorage.setItem('spitz.animation.img.' + ballSha, ball.toDataURL('image/png'))
+      const id = () => Math.random().toString(36).slice(2, 10)
+      const frames = POSES.map(([, , , ms, events], i) => ({ id: id(), cell: i, ms, excluded: false, events }))
+      localStorage.setItem('spitz.animation.v2.' + sheetSha, JSON.stringify({ kind: 'spitz.animation', version: 2, assetId: null, sha256: sheetSha,
+        width: 1024, height: 128, cols: 8, rows: 1, frameWidth: 128, frameHeight: 128, order: 'row-major', coordinates: '',
+        pointTypes: [['left_hand','Left hand','#5DE4A1'],['right_hand','Right hand','#59CFFF'],['head','Head','#FFE368'],['left_foot','Left foot','#FF9947'],['right_foot','Right foot','#FF5E75'],['body_pivot','Body pivot','#B789FF'],['held_object','Held object','#FF892E']].map(([id, label, color]) => ({ id, label, color })),
+        pivot: { x: 64, y: 118 }, groundY: 118,
+        cells: POSES.map(([, lift, [hx, hy]]) => ({ points: { right_hand: { x: hx, y: hy }, head: { x: 64, y: 56 + lift }, body_pivot: { x: 64, y: 82 + lift } }, offset: { x: 0, y: 0 } })),
+        sequences: [{ id: id(), name: 'jump_shot', mode: 'loop', loopStart: null, loopEnd: null, release: frames[4].id, frames }],
+        attachments: [{ id: id(), name: 'basketball', sha256: ballSha, width: 24, height: 24, point: 'right_hand', anchor: { x: 12, y: 20 }, scale: 1,
+          behind: false, visible: true, leaveOnRelease: true, launch: { vx: 150, vy: -330, g: 760 } }] }))
+    }
+  } catch {}
+  openSheet(sheetBlob, { frame_w: 128, frame_h: 128, frame_ms: 120 })
 }
 document.getElementById('demo').onclick = demo
-if (new URLSearchParams(location.search).has('demo')) demo()
+document.getElementById('shot').onclick = shotDemo
+const q = new URLSearchParams(location.search)
+if (q.has('demo')) demo(); else if (q.has('shot')) shotDemo()
 </script>
 </body>
 </html>
