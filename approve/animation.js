@@ -1,10 +1,11 @@
-// spitz.dev Animation Studio (P1).
+// spitz.dev Animation Studio (P4: Checks tab runs animcheck.js, the same checks as Sprite Drop's validate_animation).
 // A draft is local to this browser and bound to the exact source bytes (SHA-256). Nothing here approves art.
 // Data model (version 2):
 //   cells[]      one per grid cell of the sheet: points (raw cell pixels) and an alignment offset
 //   sequences[]  named animations: ordered frames {cell, ms, excluded, events[]}, playback mode, loop markers, release frame
 //   attachments[] extra transparent images that follow a point (ball, helmet, cape...) and can leave it on the release frame
 //   pointTypes[] customizable attachment points; pivot + groundY are in aligned frame pixels
+//   sequences[].requiredEvents  events the sequence must have (missing = a failure); ackWarnings[] = "code|where" warnings marked as intended
 ;(function () {
 // SHA-256 of bytes. crypto.subtle only exists on secure pages, so there is a small fallback.
 async function sha256(buf) {
@@ -96,7 +97,15 @@ aside{background:var(--panel);border:1px solid var(--line);padding:10px 12px 12p
 #strip .drop-before::before{content:'';position:absolute;left:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
 #strip .drop-after{margin-right:16px}
 #strip .drop-after::before{content:'';position:absolute;right:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
-.tabs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin-bottom:6px}
+.tabs{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-bottom:6px}
+.ck{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:6px;padding:6px 8px;margin:6px 0}
+.ck.bad{border-left-color:var(--bad)}.ck.ok{border-left-color:var(--good)}
+.ck b{display:block;font-size:13px}.ck.bad b{color:var(--bad)}.ck.warn b{color:var(--warn)}
+.ck p{margin:2px 0;color:var(--ink);font-size:13px}.ck small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.ck .row button{min-height:36px;padding:4px 10px;font-size:13px}
+#ck-sum{font-weight:700}#ck-sum.bad{color:var(--bad)}#ck-sum.warn{color:var(--warn)}#ck-sum.ok{color:var(--good)}
+details summary{cursor:pointer;color:var(--muted);min-height:36px;display:flex;align-items:center}
+#strip .ckbad{border-color:var(--bad)}#strip .ckwarn{border-color:var(--warn)}
 .hist{display:grid;gap:6px;margin:6px 0}
 .hist .h{border:1px solid var(--line);border-radius:6px;padding:6px 8px}
 .hist .h.head{border-color:var(--orange)}
@@ -147,6 +156,7 @@ footer .row{justify-content:flex-end}
   footer{flex-wrap:nowrap;position:sticky;bottom:calc(-1 * max(12px,env(safe-area-inset-bottom)));background:var(--bg);border-top:1px solid var(--line);padding:8px 0 max(4px,env(safe-area-inset-bottom));z-index:3}
   footer p{display:none}
   footer .row{flex-wrap:nowrap}
+  .tabs{grid-template-columns:repeat(4,minmax(0,1fr))}
   #save{font-size:11px}
   header button,footer button{white-space:nowrap;padding:8px 10px;flex:none}
 }
@@ -166,12 +176,13 @@ const HTML = `<dialog aria-label="Animation Studio">
 <div id="seqform" hidden>
 <div class="row"><input id="seqname" type="text" placeholder="name, e.g. jump_shot" maxlength="40" aria-label="Sequence name"><button id="seqrename">Rename</button></div>
 <div class="row"><label>From frame<input id="seqfrom" type="number" min="1"></label><label>To frame<input id="seqto" type="number" min="1"></label><button id="seqnew">New sequence</button></div>
+<div class="row"><input id="seqreq" type="text" placeholder="needs events, e.g. ball_release" maxlength="200" aria-label="Events this sequence needs"><button id="seqreqset">Set</button></div>
 <div class="row"><button id="seqcopy">Copy this one</button><button id="seqdel">Delete this one</button></div>
-<p>Frame numbers are cells of the sheet, left to right then down. From 8 to 1 makes a reversed sequence.</p></div>
+<p>Frame numbers are cells of the sheet, left to right then down. From 8 to 1 makes a reversed sequence. Needs events: a missing one is a failure on the Checks tab.</p></div>
 <div id="strip" aria-label="Frames. Drag to reorder; on a phone, hold a frame first."></div>
 <p id="stats"></p><p id="notice" role="status"></p>
 </section><aside>
-<div class="tabs" role="tablist"><button role="tab" data-tab="frame">Frame</button><button role="tab" data-tab="points">Points</button><button role="tab" data-tab="align">Align</button><button role="tab" data-tab="attach">Attach</button><button role="tab" data-tab="sheet">Sheet</button><button role="tab" data-tab="cloud">Saves</button></div>
+<div class="tabs" role="tablist"><button role="tab" data-tab="frame">Frame</button><button role="tab" data-tab="points">Points</button><button role="tab" data-tab="align">Align</button><button role="tab" data-tab="attach">Attach</button><button role="tab" data-tab="sheet">Sheet</button><button role="tab" data-tab="cloud">Saves</button><button role="tab" data-tab="checks">Checks</button></div>
 
 <div data-panel="frame">
 <div class="row"><label>Duration (ms)<input id="ms" type="number" min="10" max="60000"></label><button id="all">Apply to all</button></div>
@@ -225,6 +236,13 @@ const HTML = `<dialog aria-label="Animation Studio">
 <div id="compare" hidden><label>Overlay earlier file<select id="source"><option value="">Off</option></select></label></div>
 <hr><label class="filebtn" for="import">Import JSON…</label><input id="import" type="file" hidden accept="application/json,.json">
 <p>Import a draft exported earlier for this exact sheet (same SHA-256).</p>
+</div>
+
+<div data-panel="checks">
+<p id="ck-sum" role="status"></p>
+<div id="ck-list"></div>
+<details id="ck-ackbox" hidden><summary id="ck-acksum"></summary><div id="ck-ack"></div></details>
+<p>Failures are wrong for certain and block Send for review. Warnings can be intended (a hop, a dodge, a crouch): tap Intended and they move to their own list. The same checks run when ChatGPT or Claude validate this animation.</p>
 </div>
 
 <div data-panel="cloud">
@@ -340,6 +358,7 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
         events: Array.isArray(f.events) ? f.events.map(slug).filter(Boolean) : [] }))
       const at = (k, i) => typeof s[k] === 'string' ? s[k] : (Number.isInteger(s[i]) && frames[s[i]] ? frames[s[i]].id : null)
       return { id: s.id || uid(), name: slug(s.name) || 'main', mode: ['loop', 'once', 'reverse', 'pingpong'].includes(s.mode) ? s.mode : 'loop', frames,
+        requiredEvents: Array.isArray(s.requiredEvents) ? s.requiredEvents.map(slug).filter(Boolean) : [],
         release: at('release', 'releaseFrame'), loopStart: at('loopStart', 'loopStartFrame'), loopEnd: at('loopEnd', 'loopEndFrame') }
     })
     d.attachments = (Array.isArray(d.attachments) ? d.attachments : []).map(t => ({ id: t.id || uid(), name: slug(t.name) || 'attachment', sha256: t.sha256,
@@ -605,6 +624,7 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
   function buildSelects() {
     $('seq').replaceChildren(...doc.sequences.map((s, i) => new Option(`${s.name} (${s.frames.length})`, i)))
     $('seq').value = seqI; $('mode').value = seq().mode
+    if (!$('seqform').hidden && root.activeElement !== $('seqreq')) $('seqreq').value = (seq().requiredEvents || []).join(', ')
     const keep = $('anchor').value || 'held_object', keepAtt = $('attpoint').value
     for (const id of ['anchor', 'attpoint']) $(id).replaceChildren(...doc.pointTypes.map(t => new Option(t.label, t.id)))
     $('anchor').value = doc.pointTypes.some(t => t.id === keep) ? keep : doc.pointTypes[0].id
@@ -633,7 +653,75 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
     $('attshow').checked = t.visible; $('attbehind').checked = t.behind; $('attleave').checked = t.leaveOnRelease
     $('flight').hidden = !t.leaveOnRelease
   }
-  function render() { clamp(); buildSelects(); buildStrip(); buildAtt(); sync(); paint() }
+  function render() { clamp(); buildSelects(); buildStrip(); buildAtt(); sync(); paint(); queueChecks() }
+
+  // ---------- checks (animcheck.js = the same code as Sprite Drop's validate_animation) ----------
+  const AC = window.SpitzAnimCheck || null
+  let pix = null, report = null, checkT = 0
+  const TITLES = { empty_frame: 'Empty frame', no_transparency: 'No transparent background', cropped: 'Art cut off at the edge', soft_halo: 'Halo or haze',
+    stray_pixels: 'Stray specks', scale_change: 'Size changes', scale_between_sequences: 'Size differs from other sequences', pivot_jump: 'Alignment jump',
+    body_jump: 'Body jumps sideways', foot_slide: 'Foot slides', attachment_gap: 'Attachment point missing', attachment_jump: 'Attachment jumps',
+    attachment_unplaced: 'Attachment never shows', loop_seam: 'Loop hitch', duplicate_frame: 'Duplicate frame', missing_event: 'Event missing',
+    missing_required_event: 'Needed event missing', missing_marker: 'No release frame', event_marker_mismatch: 'Release event and frame differ',
+    never_released: 'Never released', no_launch: 'No launch speed', no_pivot: 'No pivot', no_ground: 'No ground line', release_excluded: 'Release frame excluded',
+    nothing_plays: 'Nothing plays', custom_event: 'Custom event', loop_repeat: 'Pose repeats at the loop', attachment_not_stored: 'Attachment only on this device' }
+  function sheetPixels() {
+    if (pix !== null) return pix
+    if (W * H > 16777216) return (pix = false)
+    try {
+      const c = document.createElement('canvas'); c.width = W; c.height = H
+      const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0)
+      const d = g.getImageData(0, 0, W, H).data, px = new Uint32Array(W * H)
+      for (let i = 0; i < W * H; i++) { const al = d[i * 4 + 3]; px[i] = al === 0 ? 0 : ((d[i * 4] << 24) | (d[i * 4 + 1] << 16) | (d[i * 4 + 2] << 8) | al) >>> 0 }
+      return (pix = { w: W, h: H, px })
+    } catch { return (pix = false) }
+  }
+  function runChecks() {
+    if (!AC || !doc) return null
+    const an = initial && initial.frame_w ? { frame_w: initial.frame_w, frame_h: initial.frame_h, frame_ms: initial.frame_ms } : null
+    try { report = AC.check(doc, { id: a.id || '', sha256: sha, width: W, height: H, anim: an }, sheetPixels() || null) } catch (e) { report = null; console.warn(e) }
+    return report
+  }
+  function queueChecks() { clearTimeout(checkT); if (!playing) checkT = setTimeout(() => { runChecks(); showChecks() }, 350) }
+  // "sequences[1] (jump) frames 3-4" -> [1, [3, 4]]
+  const placeOf = where => { const m = /^sequences\[(\d+)\]/.exec(where); if (!m) return null
+    const f = /frames? (\d+)(?:\s*[-→]\s*(\d+))?/.exec(where); return [+m[1], f ? [+f[1], ...(f[2] ? [+f[2]] : [])] : []] }
+  function finding(x, kind) {
+    const box = document.createElement('div'); box.className = 'ck ' + kind
+    box.append(Object.assign(document.createElement('b'), { textContent: TITLES[x.code] || x.code.replace(/_/g, ' ') }),
+      Object.assign(document.createElement('p'), { textContent: x.message }), Object.assign(document.createElement('small'), { textContent: x.where }))
+    const row = document.createElement('div'), at = placeOf(x.where); row.className = 'row'
+    if (at && doc.sequences[at[0]]) {
+      const show = document.createElement('button'); show.textContent = at[1].length ? 'Show frame ' + at[1][0] : 'Show'
+      show.onclick = () => { stop(); seqI = at[0]; index = at[1].length ? at[1][0] - 1 : 0; render() }; row.append(show)
+    }
+    const key = x.code + '|' + x.where
+    if (kind === 'warn') { const b = document.createElement('button'); b.textContent = 'Intended'; b.setAttribute('aria-label', 'Mark as intended: ' + (TITLES[x.code] || x.code))
+      b.onclick = () => change('', () => { doc.ackWarnings = [...new Set([...(doc.ackWarnings || []), key])].slice(-500) }); row.append(b) }
+    if (kind === 'ok') { const b = document.createElement('button'); b.textContent = 'Not intended'
+      b.onclick = () => change('', () => { doc.ackWarnings = (doc.ackWarnings || []).filter(k => k !== key) }); row.append(b) }
+    if (row.children.length) box.append(row)
+    return box
+  }
+  function showChecks() {
+    const r = report
+    if (!r) { $('ck-sum').textContent = AC ? 'Checks could not run on this sheet.' : 'Checks are not loaded on this page.'; $('ck-sum').className = 'warn'; $('ck-list').replaceChildren(); return }
+    $('ck-sum').textContent = r.summary; $('ck-sum').className = r.failures.length ? 'bad' : r.warnings.length ? 'warn' : 'ok'
+    $('ck-list').replaceChildren(...r.failures.map(x => finding(x, 'bad')), ...r.warnings.map(x => finding(x, 'warn')),
+      ...(pix === false ? [Object.assign(document.createElement('p'), { textContent: 'Pixel checks were skipped (sheet too large to read here).' })] : []))
+    $('ck-ackbox').hidden = !r.acknowledged.length
+    $('ck-acksum').textContent = `Marked as intended (${r.acknowledged.length})`
+    $('ck-ack').replaceChildren(...r.acknowledged.map(x => finding(x, 'ok')))
+    const tab = root.querySelector('[data-tab="checks"]')
+    tab.textContent = r.failures.length ? 'Checks ' + r.failures.length + '!' : r.warnings.length ? 'Checks ' + r.warnings.length : 'Checks ✓'
+    // outline frames in the strip that have a finding
+    const marks = {}
+    for (const [list, k] of [[r.warnings, 'ckwarn'], [r.failures, 'ckbad']]) for (const x of list) {
+      const at = placeOf(x.where); if (!at || at[0] !== seqI) continue
+      for (const n of at[1]) marks[n - 1] = k
+    }
+    Array.from($('strip').children).forEach((b, i) => { b.classList.toggle('ckbad', marks[i] === 'ckbad'); b.classList.toggle('ckwarn', marks[i] === 'ckwarn') })
+  }
 
   // ---------- slicing ----------
   function slice(c, r, draft) {
@@ -716,7 +804,7 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
     const d = JSON.parse(JSON.stringify(doc))
     d.exportedAt = new Date().toISOString()
     d.sequences = doc.sequences.map(s => ({
-      name: s.name, mode: s.mode,
+      name: s.name, mode: s.mode, requiredEvents: (s.requiredEvents || []).slice(),
       releaseFrame: posOf(s, s.release) < 0 ? null : posOf(s, s.release),
       loopStartFrame: posOf(s, s.loopStart) < 0 ? null : posOf(s, s.loopStart),
       loopEndFrame: posOf(s, s.loopEnd) < 0 ? null : posOf(s, s.loopEnd),
@@ -796,12 +884,17 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
   $('seqmenu').onclick = () => {
     const open = $('seqform').hidden
     $('seqform').hidden = !open; $('seqmenu').setAttribute('aria-expanded', open)
-    if (open) { $('seqname').value = seq().name; $('seqfrom').value = 1; $('seqto').value = doc.cols * doc.rows }
+    if (open) { $('seqname').value = seq().name; $('seqfrom').value = 1; $('seqto').value = doc.cols * doc.rows; $('seqreq').value = (seq().requiredEvents || []).join(', ') }
   }
   const nameOK = (n, except) => {
     if (!n) { say('Give the sequence a name (letters, numbers, _).'); return false }
     if (doc.sequences.some((s, i) => s.name === n && i !== except)) { say('There is already a sequence called ' + n + '.'); return false }
     return true
+  }
+  $('seqreqset').onclick = () => {
+    const list = [...new Set($('seqreq').value.split(/[,;\n]+/).map(slug).filter(Boolean))].slice(0, 20)
+    change('', () => { seq().requiredEvents = list }); $('seqreq').value = list.join(', ')
+    say(list.length ? `${seq().name} needs: ${list.join(', ')}.` : `${seq().name} needs no particular events.`)
   }
   $('seqrename').onclick = () => { const n = slug($('seqname').value); if (nameOK(n, seqI)) change('', () => { seq().name = n }) }
   $('seqnew').onclick = () => {
@@ -1217,6 +1310,8 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
       catch (e) { say(e.message) }
     }
     $('cl-review').onclick = async () => {
+      const r = runChecks(); showChecks()
+      if (r && r.failures.length) { say(`Fix ${r.failures.length} failure${r.failures.length > 1 ? 's' : ''} first (Checks tab). Warnings are fine to send.`); tab('checks'); return }
       try {
         if (cloud.dirty || !cloud.proj.head_rev) await commitNow('Sent for review')
         await rpc('studio_anim_request_review', { p_project_id: cloud.proj.id, p_rev: cloud.proj.head_rev, p_note: $('cl-rnote').value.trim() || null, p_as: null })
@@ -1295,7 +1390,7 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
     if (typeof pic.onClose === 'function') pic.onClose()
   }
   // for tests and future tools (P2/P3 read the same document)
-  return { get doc() { return doc }, get index() { return index }, get sequence() { return seqI }, exported, close: () => dlg.close(),
+  return { get doc() { return doc }, get index() { return index }, get sequence() { return seqI }, exported, get report() { return report }, checkNow: () => { runChecks(); showChecks(); return report }, close: () => dlg.close(),
     attPos: id => { const t = doc.attachments.find(x => x.id === id); return t ? attPos(t) : null }, go,
     get cloud() { return { project: cloud.proj && { ...cloud.proj }, draftVersion: cloud.dv, dirty: cloud.dirty, conflict: cloud.conflict, headSha: cloud.headSha } }, flush: () => { clearTimeout(cloud.timer); return autosave() } }
 }

@@ -117,6 +117,15 @@ async function setup(p, opts = {}) {
     assert.strictEqual(await p.evaluate(() => window.studio.doc.groundY), 50)
     ok('conflict is caught and the newest loads ' + tag)
 
+    // --- a failure on the Checks tab blocks Send for review (P4); warnings do not
+    await tap('#seqmenu'); await p.fill('#seqreq', 'never_there'); await tap('#seqreqset')
+    await tab('cloud'); await tap('#cl-review')
+    assert.match(await txt('#notice'), /Fix 1 failure first/)
+    assert.strictEqual(await p.locator('[data-tab="checks"]').getAttribute('aria-selected'), 'true', 'jumps to the Checks tab')
+    assert.notStrictEqual(await p.evaluate(() => window.studio.cloud.project.status), 'in_review')
+    await p.fill('#seqreq', ''); await tap('#seqreqset'); await tap('#seqmenu'); await tab('cloud')
+    ok('failures block Send for review ' + tag)
+
     // --- send for review (commits the draft first), then decide: Changes needs two taps and a note
     await p.fill('#cl-rnote', 'ball leaves too early?'); await tap('#cl-review')
     await p.waitForFunction(() => window.studio.cloud.project.status === 'in_review')
