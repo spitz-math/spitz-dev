@@ -1,6 +1,6 @@
-// spitz.dev animation checks (window.SpitzAnimCheck): the same code as Sprite Drop's validate_animation.
+// spitz.dev animation checks (window.SpitzAnimCheck): the same code as Sprite Drop's tools.
 // GENERATED from spitz-math.github.io studio/sprite-drop/supabase/functions/sprite-drop/animdoc.ts by make_animcheck.py. Edit that, not this.
-// animdoc.ts sha256 0c217e029a140b4c70883676e34ade3e859c834494c70bca1c15e79d15d7c09d
+// animdoc.ts sha256 319ffbdbadbd3a414967d50cc0972ed5ac138e1c2ec514819561f345a79d6961
 var SpitzAnimCheck = (() => {
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -19,6 +19,8 @@ var SpitzAnimCheck = (() => {
     return to;
   };
   var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+  // supabase/functions/sprite-drop/animdoc.ts
   var animdoc_exports = {};
   __export(animdoc_exports, {
     DEFAULT_POINTS: () => DEFAULT_POINTS,
@@ -39,7 +41,7 @@ var SpitzAnimCheck = (() => {
     uid: () => uid,
     warnKey: () => warnKey
   });
-  const DEFAULT_POINTS = [
+  var DEFAULT_POINTS = [
     ["left_hand", "Left hand", "#5DE4A1"],
     ["right_hand", "Right hand", "#59CFFF"],
     ["head", "Head", "#FFE368"],
@@ -48,13 +50,13 @@ var SpitzAnimCheck = (() => {
     ["body_pivot", "Body pivot", "#B789FF"],
     ["held_object", "Held object", "#FF892E"]
   ];
-  const EVENT_PRESETS = ["ball_release", "foot_contact", "jump_start", "land", "impact", "sound_trigger"];
-  const MODES = ["loop", "once", "reverse", "pingpong"];
-  const MAX_CELLS = 256;
-  const MAX_SEQ_FRAMES = 512;
-  const MAX_DOC_BYTES = 512 * 1024;
-  const COORDS = "frame pixels from the top-left; cell points are raw art pixels, add the cell offset for the aligned position";
-  const LIMITS = {
+  var EVENT_PRESETS = ["ball_release", "foot_contact", "jump_start", "land", "impact", "sound_trigger"];
+  var MODES = ["loop", "once", "reverse", "pingpong"];
+  var MAX_CELLS = 256;
+  var MAX_SEQ_FRAMES = 512;
+  var MAX_DOC_BYTES = 512 * 1024;
+  var COORDS = "frame pixels from the top-left; cell points are raw art pixels, add the cell offset for the aligned position";
+  var LIMITS = {
     faintAlpha: 48,
     // pixels at or below this alpha count as haze, not body
     haloShare: 0.2,
@@ -81,13 +83,13 @@ var SpitzAnimCheck = (() => {
     seamFactor: 2
     // loop seam: shape change over this AND over 2x the usual frame-to-frame change
   };
-  const EVENT_HINTS = [
+  var EVENT_HINTS = [
     [/shot|shoot|throw|pass|toss|pitch|release/, ["ball_release"]],
     [/jump|hop|leap/, ["jump_start", "land"]],
     [/run|walk|jog|sprint/, ["foot_contact"]],
     [/hit|punch|kick|slam|dunk|tackle|smash|attack/, ["impact"]]
   ];
-  const MOVING = /run|walk|jog|sprint|skate|dash|move/;
+  var MOVING = /run|walk|jog|sprint|skate|dash|move/;
   function cellStats(px, cell, cols, fw, fh) {
     const ox = cell % cols * fw, oy = Math.floor(cell / cols) * fh;
     let clear = false, any = false, area = 0, haze = 0, sx = 0, hash = 2166136261, x0 = fw, y0 = fh, x1 = -1, y1 = -1;
@@ -155,10 +157,10 @@ var SpitzAnimCheck = (() => {
     }
     return either ? 1 - both / either : 0;
   }
-  const isInt = (n2) => Number.isInteger(n2) && Math.abs(n2) <= 1e5;
-  const slug = (s) => String(s ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
-  let n = 0;
-  const uid = () => (Date.now().toString(36) + (n++).toString(36) + Math.random().toString(36).slice(2, 6)).slice(-8);
+  var isInt = (n2) => Number.isInteger(n2) && Math.abs(n2) <= 1e5;
+  var slug = (s) => String(s ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
+  var n = 0;
+  var uid = () => (Date.now().toString(36) + (n++).toString(36) + Math.random().toString(36).slice(2, 6)).slice(-8);
   function newDoc(sheet, grid) {
     const cols = grid?.cols ?? (sheet.anim ? sheet.width / sheet.anim.frame_w : 1);
     const rows = grid?.rows ?? (sheet.anim ? sheet.height / sheet.anim.frame_h : 1);
@@ -248,7 +250,7 @@ var SpitzAnimCheck = (() => {
     delete d.howToUse;
     return d;
   }
-  const aligned = (d, f, id) => {
+  var aligned = (d, f, id) => {
     const c = d.cells[f.cell], p = c?.points?.[id];
     return p ? { x: p.x + c.offset.x, y: p.y + c.offset.y } : null;
   };
@@ -272,7 +274,7 @@ var SpitzAnimCheck = (() => {
     const p = pointAt(pos);
     return p ? { ...p, flying: false } : null;
   }
-  const warnKey = (f) => `${f.code}|${f.where}`;
+  var warnKey = (f) => `${f.code}|${f.where}`;
   function check(d, sheet, pixels) {
     const failures = [], warnings = [];
     const F = (code, where, message) => failures.push({ code, where, message });
@@ -364,6 +366,11 @@ var SpitzAnimCheck = (() => {
       F("no_sequences", "sequences", "There must be at least one sequence.");
       return done();
     }
+    const releases = d.sequences.some((s) => s?.release != null && Array.isArray(s?.frames) && s.frames.some((f) => f?.id === s.release));
+    if (!releases) {
+      for (const t of atts) if (t?.leaveOnRelease)
+        W("never_released", `attachments (${t.name ?? "attachment"})`, "Set to leave on release, but no sequence has a release frame, so it never leaves the hand.");
+    }
     for (const [si, s] of d.sequences.entries()) {
       const w = `sequences[${si}]${typeof s?.name === "string" ? ` (${s.name})` : ""}`;
       if (typeof s?.name !== "string" || slug(s.name) !== s.name || !s.name) F("bad_sequence_name", w, "Sequence names are lowercase letters, numbers and _.");
@@ -450,7 +457,6 @@ var SpitzAnimCheck = (() => {
           if (p && q && Math.hypot(q.x - p.x, q.y - p.y) > Math.max(fw, fh) * LIMITS.attachJump)
             W("attachment_jump", `${tag} frames ${before[k - 1].i + 1}-${before[k].i + 1}`, `It jumps ${Math.round(Math.hypot(q.x - p.x, q.y - p.y))} px between frames.`);
         }
-        if (t.leaveOnRelease && rel < 0) W("never_released", tag, "Set to leave on release, but this sequence has no release frame.");
         if (t.leaveOnRelease && rel >= 0 && !t.launch.vx && !t.launch.vy && !t.launch.g) W("no_launch", tag, "It leaves on release with no launch speed, so it hangs in the air.");
       }
       if (d.groundY !== null && isInt(d.groundY)) {
