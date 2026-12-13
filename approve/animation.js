@@ -1,4 +1,5 @@
-// spitz.dev Animation Studio (P4: Checks tab runs animcheck.js, the same checks as Sprite Drop's validate_animation).
+// spitz.dev Animation Studio (P4: Checks tab runs animcheck.js, the same checks as Sprite Drop's validate_animation;
+// P6: Make art tab runs artplan.js, the same art requests as Sprite Drop's plan_animation_art).
 // A draft is local to this browser and bound to the exact source bytes (SHA-256). Nothing here approves art.
 // Data model (version 2):
 //   cells[]      one per grid cell of the sheet: points (raw cell pixels) and an alignment offset
@@ -97,7 +98,7 @@ aside{background:var(--panel);border:1px solid var(--line);padding:10px 12px 12p
 #strip .drop-before::before{content:'';position:absolute;left:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
 #strip .drop-after{margin-right:16px}
 #strip .drop-after::before{content:'';position:absolute;right:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
-.tabs{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-bottom:6px}
+.tabs{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;margin-bottom:6px}
 .ck{border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:6px;padding:6px 8px;margin:6px 0}
 .ck.bad{border-left-color:var(--bad)}.ck.ok{border-left-color:var(--good)}
 .ck b{display:block;font-size:13px}.ck.bad b{color:var(--bad)}.ck.warn b{color:var(--warn)}
@@ -105,6 +106,11 @@ aside{background:var(--panel);border:1px solid var(--line);padding:10px 12px 12p
 .ck .row button{min-height:36px;padding:4px 10px;font-size:13px}
 #ck-sum{font-weight:700}#ck-sum.bad{color:var(--bad)}#ck-sum.warn{color:var(--warn)}#ck-sum.ok{color:var(--good)}
 details summary{cursor:pointer;color:var(--muted);min-height:36px;display:flex;align-items:center}
+.prov{display:flex;flex-direction:row;gap:8px;align-items:flex-start;border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin:4px 0;cursor:pointer}
+.prov input{margin-top:4px}.prov b{font-size:13px}.prov p{margin:2px 0;font-size:12px;color:var(--muted)}.prov[aria-disabled=true]{opacity:.55;cursor:default}
+.cost{display:inline-block;font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:4px;color:var(--good);border-color:var(--good)}
+.cost.subscription{color:#59CFFF;border-color:#59CFFF}.cost.paid{color:var(--warn);border-color:var(--warn)}.cost.off{color:var(--muted);border-color:var(--line)}
+#art-brief{white-space:pre-wrap;max-height:220px;overflow:auto;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px;font-size:12px;color:var(--ink)}
 #strip .ckbad{border-color:var(--bad)}#strip .ckwarn{border-color:var(--warn)}
 .hist{display:grid;gap:6px;margin:6px 0}
 .hist .h{border:1px solid var(--line);border-radius:6px;padding:6px 8px}
@@ -182,7 +188,7 @@ const HTML = `<dialog aria-label="Animation Studio">
 <div id="strip" aria-label="Frames. Drag to reorder; on a phone, hold a frame first."></div>
 <p id="stats"></p><p id="notice" role="status"></p>
 </section><aside>
-<div class="tabs" role="tablist"><button role="tab" data-tab="frame">Frame</button><button role="tab" data-tab="points">Points</button><button role="tab" data-tab="align">Align</button><button role="tab" data-tab="attach">Attach</button><button role="tab" data-tab="sheet">Sheet</button><button role="tab" data-tab="cloud">Saves</button><button role="tab" data-tab="checks">Checks</button></div>
+<div class="tabs" role="tablist"><button role="tab" data-tab="frame">Frame</button><button role="tab" data-tab="points">Points</button><button role="tab" data-tab="align">Align</button><button role="tab" data-tab="attach">Attach</button><button role="tab" data-tab="sheet">Sheet</button><button role="tab" data-tab="cloud">Saves</button><button role="tab" data-tab="checks">Checks</button><button role="tab" data-tab="art">Make art</button></div>
 
 <div data-panel="frame">
 <div class="row"><label>Duration (ms)<input id="ms" type="number" min="10" max="60000"></label><button id="all">Apply to all</button></div>
@@ -236,6 +242,23 @@ const HTML = `<dialog aria-label="Animation Studio">
 <div id="compare" hidden><label>Overlay earlier file<select id="source"><option value="">Off</option></select></label></div>
 <hr><label class="filebtn" for="import">Import JSON…</label><input id="import" type="file" hidden accept="application/json,.json">
 <p>Import a draft exported earlier for this exact sheet (same SHA-256).</p>
+</div>
+
+<div data-panel="art">
+<p>Ask for new art made to fit this animation. The brief carries the cell size, ground line, poses and art rules, so the new sheet drops straight in.</p>
+<label>What<select id="art-what"><option value="redraw">Redraw this sheet (same poses)</option><option value="poses">New poses</option><option value="gear">Gear to attach (ball, helmet...)</option></select></label>
+<div id="art-o-redraw"><label>New character (optional)<input id="art-char" type="text" maxlength="40" placeholder="leave empty to redraw the same one"></label></div>
+<div id="art-o-poses" hidden><label>Poses, one per line<textarea id="art-plist" placeholder="crossover&#10;spin move"></textarea></label></div>
+<div id="art-o-gear" hidden><div class="row"><label>Name<input id="art-gname" type="text" maxlength="40" placeholder="football"></label><label>Follows<select id="art-gpoint"></select></label></div></div>
+<label>Camera<input id="art-cam" type="text" maxlength="300" placeholder="same angle as this sheet"></label>
+<label>Board project<input id="art-proj" type="text" maxlength="60" placeholder="hoop-buds"></label>
+<label id="art-hands-l">Hands<input id="art-hands" type="text" maxlength="200" placeholder="e.g. 3 fingers and a thumb"></label>
+<small>WHO MAKES IT</small>
+<div id="art-provs" role="radiogroup" aria-label="Who makes it"></div>
+<div class="row"><button id="art-copy">Copy brief</button><button id="art-send" class="primary" hidden>Send as a task</button></div>
+<p id="art-say" role="status"></p>
+<details><summary>Brief</summary><div id="art-brief"></div></details>
+<p>Nothing here makes pictures or spends money. Paid makers only get work when you send it; fal.ai and PixelLab stay off until you turn them on.</p>
 </div>
 
 <div data-panel="checks">
@@ -723,6 +746,74 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
     Array.from($('strip').children).forEach((b, i) => { b.classList.toggle('ckbad', marks[i] === 'ckbad'); b.classList.toggle('ckwarn', marks[i] === 'ckwarn') })
   }
 
+  // ---------- make art (artplan.js = the same code as Sprite Drop's plan_animation_art; nothing here calls an image service) ----------
+  const AP = window.SpitzArtPlan || null
+  let artProv = 'chatgpt_chat', artArmed = false
+  function artAsk() {
+    const what = $('art-what').value
+    return { what, provider: artProv, character: $('art-char').value, camera: $('art-cam').value, hands: $('art-hands').value,
+      poses: $('art-plist').value.split('\n').map(x => ({ name: x })).filter(x => x.name.trim()),
+      gear: { name: $('art-gname').value, point: $('art-gpoint').value } }
+  }
+  function artPlan() {
+    if (!AP) return { err: 'Art planning is not loaded on this page.' }
+    try { return { req: AP.artRequest(doc, { id: a.id || 'this-device', sha256: sha, width: W, height: H }, artAsk(), { character: cloud.proj?.character || null, animation: cloud.proj?.name || seq().name }) } }
+    catch (e) { return { err: e.message || String(e) } }
+  }
+  let artProjGuessed = false
+  async function guessArtProject() {
+    if (artProjGuessed) return; artProjGuessed = true
+    const t = String(a.task_id || '')
+    if (t.includes('/')) { $('art-proj').value ||= t.split('/')[0]; return }
+    if (/^[0-9a-f-]{36}$/.test(t) && cloud.sb) try {
+      const { data } = await cloud.sb.from('studio_tasks').select('project').eq('id', t).maybeSingle()
+      if (data?.project) $('art-proj').value ||= data.project
+    } catch {}
+  }
+  function showArt() {
+    if (!AP) { $('art-say').textContent = 'Art planning is not loaded on this page.'; return }
+    if (!doc) return
+    guessArtProject()
+    const what = $('art-what').value
+    for (const k of ['redraw', 'poses', 'gear']) $('art-o-' + k).hidden = k !== what
+    $('art-hands-l').hidden = what === 'gear'
+    const gp = $('art-gpoint'), keep = gp.value || 'held_object'
+    gp.replaceChildren(...doc.pointTypes.map(t => new Option(t.label, t.id)))
+    gp.value = doc.pointTypes.some(t => t.id === keep) ? keep : doc.pointTypes[0].id
+    $('art-provs').replaceChildren(...AP.PROVIDERS.map(p => {
+      const lab = document.createElement('label'); lab.className = 'prov'; lab.setAttribute('aria-disabled', String(!p.on))
+      const r = Object.assign(document.createElement('input'), { type: 'radio', name: 'art-prov', value: p.id, checked: p.id === artProv, disabled: !p.on })
+      r.onchange = () => { artProv = p.id; artArmed = false; showArt() }
+      const t = document.createElement('div'), b = document.createElement('b'), c = document.createElement('span'), n = document.createElement('p')
+      b.textContent = p.label; c.className = 'cost ' + (p.on ? p.cost : 'off'); c.textContent = p.on ? AP.COST_WORDS[p.cost] : 'Off'; n.textContent = p.note
+      t.append(b, c, n); lab.append(r, t); return lab
+    }))
+    const pl = artPlan()
+    $('art-brief').textContent = pl.req ? AP.briefFor(pl.req) : ''
+    $('art-say').textContent = pl.err || ''
+    const prov = AP.PROVIDERS.find(p => p.id === artProv)
+    $('art-send').hidden = !(cloud.sb && a.id && prov?.on)
+    $('art-send').textContent = artArmed ? 'Tap again: this costs money' : prov?.cost === 'paid' ? 'Send (paid)…' : 'Send as a task'
+  }
+  async function artSend() {
+    const pl = artPlan(); if (pl.err) { $('art-say').textContent = pl.err; return }
+    const route = AP.routeFor(artProv, true), prov = AP.PROVIDERS.find(p => p.id === artProv)
+    if (!route.ok) { $('art-say').textContent = route.why; return }
+    // same two-tap pattern as the rest of the page (no pop-ups); a paid maker starts working as soon as the task exists
+    if (prov.cost === 'paid' && !artArmed) { artArmed = true; showArt(); return }
+    artArmed = false
+    const project = slug($('art-proj').value).replace(/_/g, '-') || 'art'
+    const brief = AP.briefFor(pl.req) + (cloud.proj ? `\n\nAnimation: https://dev.spitzmath.com/approve/?id=${a.id}&studio=1&project=${cloud.proj.id}` : '')
+    $('art-send').disabled = true
+    try {
+      const { data, error } = await cloud.sb.rpc('studio_create_task', { p_request_key: 'art-' + uid() + uid(), p_project: project, p_title: AP.taskTitle(pl.req),
+        p_brief: brief.slice(0, 8000), p_turn: route.turn, p_refs: [{ type: 'asset', id: a.id }], p_job_type: 'new', p_spec: null, p_required_refs: [] })
+      if (error) throw error
+      $('art-send').disabled = false; showArt()
+      $('art-say').textContent = `Task made for ${prov.label}${data?.task?.id ? ' (' + data.task.id.slice(0, 8) + ')' : ''}. It is on the Board.`
+    } catch (e) { $('art-send').disabled = false; showArt(); $('art-say').textContent = 'Not sent: ' + (e.message || String(e)) }
+  }
+
   // ---------- slicing ----------
   function slice(c, r, draft) {
     if (!valid(c, r)) { say('Use whole rows and columns that divide the image evenly, up to 256 frames.'); return }
@@ -832,9 +923,13 @@ window.animationStudio = function (pic, sources = [], opts = {}) {
     root.querySelectorAll('[data-panel]').forEach(p => p.classList.toggle('on', p.dataset.panel === name))
     try { localStorage.setItem('spitz.animation.tab', name) } catch {}
   }
-  root.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => tab(b.dataset.tab))
+  root.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab(b.dataset.tab); if (b.dataset.tab === 'art') showArt() })
+  for (const id of ['art-what', 'art-char', 'art-plist', 'art-gname', 'art-gpoint', 'art-cam', 'art-hands']) $(id).addEventListener('input', () => { artArmed = false; showArt() })
+  $('art-copy').onclick = async () => { const pl = artPlan(); if (pl.err) { $('art-say').textContent = pl.err; return }
+    try { await navigator.clipboard.writeText(AP.briefFor(pl.req)); $('art-say').textContent = 'Brief copied.' } catch { $('art-say').textContent = 'Copy is blocked here: open Brief below and copy it by hand.' } }
+  $('art-send').onclick = artSend
   let lastTab = 'frame'; try { lastTab = localStorage.getItem('spitz.animation.tab') || 'frame' } catch {}
-  tab(root.querySelector(`[data-tab="${lastTab}"]`) ? lastTab : 'frame')
+  tab(root.querySelector(`[data-tab="${lastTab}"]`) ? lastTab : 'frame'); if (lastTab === 'art') setTimeout(showArt)
 
   $('slice').onclick = () => slice(+$('cols').value, +$('rows').value)
   $('prev').onclick = () => go(index - 1); $('next').onclick = () => go(index + 1)

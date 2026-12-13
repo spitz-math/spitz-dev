@@ -85,6 +85,8 @@ window.fakeAnimBackend = function ({ assets = {}, files = {}, human = true, agen
       return { data: { project_id: p.id, rev: p_rev, verdict: p_verdict }, error: null }
     }
   }
+  // Board tasks (P6 Make art): recorded only
+  RPC.studio_create_task = async a => { (T.tasks ||= []).push(a); return { data: { duplicate: false, task: { id: 'task-' + T.tasks.length + '-0000-0000', turn: a.p_turn, title: a.p_title } }, error: null } }
   return {
     T, calls,
     // a second editor (another device or agent) saving behind this one's back
