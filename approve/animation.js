@@ -94,7 +94,7 @@ footer .row{justify-content:flex-end}
   const initial = a.anim
   const valid = (c,r) => Number.isInteger(c) && Number.isInteger(r) && c>0 && r>0 && c*r<=256 && W%c===0 && H%r===0
   const durationOK = n => Number.isInteger(n) && n>=10 && n<=60000
-  let cols,rows,w,h,frames,index=0,release=null,timer=null
+  let cols,rows,w,h,frames,index=0,release=null,timer=null,armed=null
   const names = ['ball','left','right','pivot']
   function save(){
     const data = {version:1,assetId:a.id,sha256:sha,width:W,height:H,cols,rows,frameWidth:w,frameHeight:h,
@@ -164,7 +164,9 @@ footer .row{justify-content:flex-end}
       return
     }
     if(frames && c===cols && r===rows){$('notice').textContent='';return}
-    if(frames && !confirm('Changing the grid resets timings and points. Continue?'))return
+    // same two-tap pattern as Request changes / Reject on the Art page (no browser pop-ups)
+    if(frames && !draft && armed!==c+'x'+r){armed=c+'x'+r;$('notice').textContent='Changing the grid resets timings and points. Tap Slice again to continue.';return}
+    armed=null
     stop();cols=c;rows=r;w=W/c;h=H/r;index=0
     $('cols').value=c;$('rows').value=r
     frames=draft?.frames || Array.from({length:c*r},()=>({ms:durationOK(initial?.frame_ms)?initial.frame_ms:100,points:{}}))

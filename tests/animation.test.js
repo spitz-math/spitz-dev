@@ -50,8 +50,9 @@ const SHOTS = process.env.SHOTS
     await tap('#toggle'); await p.waitForTimeout(370); await tap('#toggle')
     assert.notStrictEqual(await txt('#count'), '2 / 8', 'playback moves frames')
     await p.fill('#cols', '3'); await tap('#slice'); assert.match(await txt('#notice'), /evenly/)
-    p.once('dialog', x => x.accept())
-    await p.fill('#cols', '4'); await tap('#slice'); assert.strictEqual(await txt('#count'), '1 / 4')
+    await p.fill('#cols', '4'); await tap('#slice'); assert.match(await txt('#notice'), /Tap Slice again/)
+    assert.match(await txt('#count'), / \/ 8$/, 'first tap only warns')
+    await tap('#slice'); assert.strictEqual(await txt('#count'), '1 / 4')
     // page behind is locked while the editor is open, and unlocked after
     assert.strictEqual(await p.evaluate(() => document.body.style.overflow), 'hidden')
     await tap('#close')
