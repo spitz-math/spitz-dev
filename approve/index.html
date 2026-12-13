@@ -73,6 +73,7 @@ input[type=range]{ flex:1; min-width:120px; accent-color:var(--orange); }
 </style>
 <link rel="stylesheet" href="../studio-nav.css">
 <script src="../studio-nav.js"></script>
+<script src="animation.js"></script>
 </head>
 <body>
 <studio-nav data-page="art"></studio-nav>
@@ -233,6 +234,18 @@ async function review(id) {
     const cv = document.createElement('canvas'); stage.appendChild(cv)
     const sc = fitScale(p.a.width, p.a.height, maxW(), maxH())
     if (p.a.anim) play(p, cv); else { draw(cv, p.img, 0, 0, p.a.width, p.a.height, sc); document.getElementById('player').innerHTML = `<p class="sub">shown at ${pct(sc)}, nearest-neighbour (no smoothing)</p>` }
+    if (p.match && window.animationStudio) {
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.className = 'btn on'
+      edit.textContent = 'Open Animation Studio'
+      edit.onclick = () => {
+        const pause = document.getElementById('pp')
+        if (pause?.classList.contains('on')) pause.click()
+        window.animationStudio(p, pics.slice(0, i))
+      }
+      document.getElementById('player').prepend(edit)
+    }
     const nat = document.getElementById('native'); nat.innerHTML = ''
     const im = new Image(); im.src = p.url; im.width = p.a.width; im.height = p.a.height; im.alt = 'actual size'; nat.appendChild(im)
     if (p.a.anim) { const c1 = document.createElement('canvas'); draw(c1, p.img, 0, 0, p.a.anim.frame_w, p.a.anim.frame_h, 1); c1.title = 'one frame at 1x'; nat.appendChild(c1) }
