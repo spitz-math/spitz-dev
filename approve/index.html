@@ -73,6 +73,7 @@ input[type=range]{ flex:1; min-width:120px; accent-color:var(--orange); }
 </style>
 <link rel="stylesheet" href="../studio-nav.css">
 <script src="../studio-nav.js"></script>
+<script src="animation.js"></script>
 </head>
 <body>
 <studio-nav data-page="art"></studio-nav>
@@ -233,6 +234,20 @@ async function review(id) {
     const cv = document.createElement('canvas'); stage.appendChild(cv)
     const sc = fitScale(p.a.width, p.a.height, maxW(), maxH())
     if (p.a.anim) play(p, cv); else { draw(cv, p.img, 0, 0, p.a.width, p.a.height, sc); document.getElementById('player').innerHTML = `<p class="sub">shown at ${pct(sc)}, nearest-neighbour (no smoothing)</p>` }
+    if (p.match && window.animationStudio) {
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.className = 'btn on'
+      edit.textContent = 'Open Animation Studio'
+      edit.onclick = () => {
+        const pause = document.getElementById('pp')
+        if (pause?.classList.contains('on')) pause.click()
+        window.animationStudio(p, pics.slice(0, i))
+      }
+      document.getElementById('player').prepend(edit)
+      // links like ?id=…&studio=1 open the editor straight away (once)
+      if (params.get('studio') === '1' && i === pics.length - 1 && !window.__studioAuto) { window.__studioAuto = true; edit.click() }
+    }
     const nat = document.getElementById('native'); nat.innerHTML = ''
     const im = new Image(); im.src = p.url; im.width = p.a.width; im.height = p.a.height; im.alt = 'actual size'; nat.appendChild(im)
     if (p.a.anim) { const c1 = document.createElement('canvas'); draw(c1, p.img, 0, 0, p.a.anim.frame_w, p.a.anim.frame_h, 1); c1.title = 'one frame at 1x'; nat.appendChild(c1) }
@@ -348,7 +363,8 @@ async function queue() {
   const list = held.data || [], olds = (old && old.data) || []
   const urls = {}
   if (list.length) { const s = await sb.storage.from(STUDIO.bucket).createSignedUrls(list.map(x => x.path), 600); (s.data || []).forEach((u, i) => { urls[list[i].id] = u.signedUrl }) }
-  app.innerHTML = `<h1>${list.length ? `${list.length} picture${list.length > 1 ? 's' : ''} waiting for you` : 'Nothing waiting for you'}</h1>
+  app.innerHTML = `<p class="sub"><a href="../animation/">Animation Studio</a> · try a sprite sheet from your device. To edit a Sprite Drop file, open it below and tap Open Animation Studio.</p>
+    <h1>${list.length ? `${list.length} picture${list.length > 1 ? 's' : ''} waiting for you` : 'Nothing waiting for you'}</h1>
     <p class="sub">Nothing here can be used until you decide. Tap one to see the exact file.</p>
     ${list.map(x => `<a class="q" href="?id=${x.id}">${urls[x.id] ? `<img src="${urls[x.id]}" alt="">` : ''}<div><div>${esc(x.original_name || x.file_name)}</div><div class="sub">${x.width}x${x.height} · by ${esc(WHO[x.made_by] || x.made_by || 'unknown')} · ${ago(x.created_at)}</div></div></a>`).join('')}
     ${olds.length ? `<details class="old"><summary><h2 style="display:inline">OLDER PICTURES (${olds.length})</h2></summary>
