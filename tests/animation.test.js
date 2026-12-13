@@ -249,6 +249,7 @@ const ok = name => { passed++; console.log('ok', name) }
   await p.selectOption('#source', '0')
   assert.match(await p.locator('#notice').innerText(), /1 empty/)
   await p.click('#close')
+  await p.locator('dialog').waitFor({ state: 'detached' })
   assert.ok(await p.locator('[data-v=approved]').isVisible(), 'approval buttons are still there and unchanged')
   await p.click('#chain button:first-child')
   assert.ok(await p.locator('#decide').isHidden())
