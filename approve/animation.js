@@ -96,7 +96,20 @@ aside{background:var(--panel);border:1px solid var(--line);padding:10px 12px 12p
 #strip .drop-before::before{content:'';position:absolute;left:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
 #strip .drop-after{margin-right:16px}
 #strip .drop-after::before{content:'';position:absolute;right:-11px;top:4px;bottom:4px;width:3px;background:var(--orange);border-radius:2px}
-.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-bottom:6px}
+.tabs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin-bottom:6px}
+.hist{display:grid;gap:6px;margin:6px 0}
+.hist .h{border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.hist .h.head{border-color:var(--orange)}
+.hist .h p{margin:2px 0;color:var(--ink)}
+.badge{display:inline-block;font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--muted);margin-left:4px}
+.badge.approved{color:var(--good);border-color:var(--good)}.badge.in_review,.badge.changes{color:var(--warn);border-color:var(--warn)}.badge.rejected{color:var(--bad);border-color:var(--bad)}
+.verdicts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.verdicts button{white-space:nowrap;font-weight:700}
+.verdicts .ap{border-color:var(--good);color:var(--good)}.verdicts .ch{border-color:var(--warn);color:var(--warn)}.verdicts .rj{border-color:var(--bad);color:var(--bad)}
+textarea{width:100%;min-height:64px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px;color:inherit;font:inherit;font-size:16px}
+#cl-pick{display:grid;gap:6px;max-height:260px;overflow:auto;margin:6px 0}
+#cl-pick button{display:flex;gap:8px;align-items:center;text-align:left}
+#cl-pick img{width:40px;height:40px;object-fit:contain;image-rendering:pixelated;background:repeating-conic-gradient(#2a2d3b 0 25%,#1c1e29 0 50%) 0 0/8px 8px;border-radius:3px}
+.tabs button{padding:6px 1px;font-size:12px}
 .tabs button{padding:6px 2px;font-size:12px}
 .tabs [aria-selected=true]{border-color:var(--orange);color:var(--orange);background:#2a1a0c}
 [data-panel]{display:none}
@@ -158,7 +171,7 @@ const HTML = `<dialog aria-label="Animation Studio">
 <div id="strip" aria-label="Frames. Drag to reorder; on a phone, hold a frame first."></div>
 <p id="stats"></p><p id="notice" role="status"></p>
 </section><aside>
-<div class="tabs" role="tablist"><button role="tab" data-tab="frame">Frame</button><button role="tab" data-tab="points">Points</button><button role="tab" data-tab="align">Align</button><button role="tab" data-tab="attach">Attach</button><button role="tab" data-tab="sheet">Sheet</button></div>
+<div class="tabs" role="tablist"><button role="tab" data-tab="frame">Frame</button><button role="tab" data-tab="points">Points</button><button role="tab" data-tab="align">Align</button><button role="tab" data-tab="attach">Attach</button><button role="tab" data-tab="sheet">Sheet</button><button role="tab" data-tab="cloud">Saves</button></div>
 
 <div data-panel="frame">
 <div class="row"><label>Duration (ms)<input id="ms" type="number" min="10" max="60000"></label><button id="all">Apply to all</button></div>
@@ -193,7 +206,8 @@ const HTML = `<dialog aria-label="Animation Studio">
 
 <div data-panel="attach">
 <p>Attach a separate transparent image (ball, helmet, backpack...) to a point. It follows that point on every frame.</p>
-<label class="filebtn" for="attfile">Add image…</label><input id="attfile" type="file" hidden accept="image/png,image/webp,image/gif">
+<div class="row"><label class="filebtn" for="attfile">Add image…</label><input id="attfile" type="file" hidden accept="image/png,image/webp,image/gif"><button id="attdrop" hidden>From Sprite Drop…</button></div>
+<div id="cl-pick" hidden></div>
 <div id="attlist"></div>
 <div id="attedit" hidden>
 <div class="row"><label>Follows<select id="attpoint"></select></label><label class="check"><input type="checkbox" id="attshow"> Show</label><label class="check"><input type="checkbox" id="attbehind"> Behind</label></div>
@@ -212,11 +226,31 @@ const HTML = `<dialog aria-label="Animation Studio">
 <hr><label class="filebtn" for="import">Import JSON…</label><input id="import" type="file" hidden accept="application/json,.json">
 <p>Import a draft exported earlier for this exact sheet (same SHA-256).</p>
 </div>
+
+<div data-panel="cloud">
+<p id="cl-off">Saved on this device only. To save to spitz.dev with version history, open the sheet from the Art page (it has to be a Sprite Drop file).</p>
+<div id="cl-on" hidden>
+<label>Animation<select id="cl-proj"></select></label>
+<div id="cl-new" hidden>
+<div class="row"><label>Character<input id="cl-char" type="text" placeholder="hoop_bud" maxlength="40"></label><label>Animation<input id="cl-name" type="text" placeholder="jump_shot" maxlength="40"></label></div>
+<div class="row"><button id="cl-create" class="primary">Save to spitz.dev</button></div>
+<p>Saves what you see as revision 1. The artwork itself is never copied or changed.</p></div>
+<div id="cl-cur" hidden>
+<p id="cl-status"></p>
+<div class="row"><button id="cl-reload" hidden>Load the newest</button></div>
+<div class="row"><input id="cl-sum" type="text" placeholder="What changed?" maxlength="200" aria-label="What changed"><button id="cl-commit">Save version</button></div>
+<div class="row"><input id="cl-rnote" type="text" placeholder="Note for Kody (optional)" maxlength="300" aria-label="Note for the review"><button id="cl-review">Send for review</button></div>
+<div id="cl-decide" hidden><small>YOUR DECISION ON THIS REVISION</small><p id="cl-dwhat"></p><textarea id="cl-note" placeholder="What should change? (needed for Changes)"></textarea>
+<div class="verdicts"><button class="ap" data-v="approved">Approve</button><button class="ch" data-v="changes">Changes</button><button class="rj" data-v="rejected">Reject</button></div>
+<p id="cl-said"></p></div>
+<small>HISTORY</small><div class="hist" id="cl-hist"></div>
+</div></div>
+</div>
 </aside></main>
 <footer><div><strong id="save"></strong><p>Preview edits only. Approval stays separate.</p></div><div class="row"><button id="copy">Copy JSON</button><button class="primary" id="export">Export JSON ↓</button></div></footer>
 </dialog>`
 
-window.animationStudio = function (pic, sources = []) {
+window.animationStudio = function (pic, sources = [], opts = {}) {
   const host = document.createElement('div')
   const root = host.attachShadow({ mode: 'open' })
   document.body.append(host)
@@ -240,6 +274,8 @@ window.animationStudio = function (pic, sources = []) {
   const attImgs = {}   // sha -> HTMLImageElement
   const alphaCache = {}, thumbCache = {}
   let attSel = null
+  const cloud = { sb: opts.cloud?.sb || null, proj: null, dv: 0, timer: 0, busy: false, dirty: false, conflict: false, loading: false, missing: !a.id, headSha: null, projects: [] }
+  if (!a.id) cloud.sb = null
 
   // ---------- model ----------
   const seq = () => doc.sequences[seqI]
@@ -285,6 +321,34 @@ window.animationStudio = function (pic, sources = []) {
     if (Number.isInteger(d.releaseFrameZeroBased) && n.sequences[0].frames[d.releaseFrameZeroBased]) n.sequences[0].release = n.sequences[0].frames[d.releaseFrameZeroBased].id
     return checkDoc(n) ? n : null
   }
+  // Fills in what other tools (ChatGPT, Claude, exports) may leave out, then runs the full check.
+  function normalize(d0) {
+    if (!d0 || typeof d0 !== 'object' || d0.sha256 !== sha || !valid(d0.cols, d0.rows)) return null
+    const d = JSON.parse(JSON.stringify(d0)), n = d.cols * d.rows
+    Object.assign(d, { kind: 'spitz.animation', version: 2, width: W, height: H, frameWidth: W / d.cols, frameHeight: H / d.rows, order: 'row-major' })
+    d.assetId = d.assetId ?? a.id ?? null
+    if (!d.coordinates) d.coordinates = newDoc(1, 1, 100).coordinates
+    if (!Array.isArray(d.pointTypes) || !d.pointTypes.length) d.pointTypes = DEFAULT_POINTS.map(([id, label, color]) => ({ id, label, color }))
+    d.pointTypes = d.pointTypes.map((t, i) => ({ ...t, id: slug(t.id), label: String(t.label || t.id), color: t.color || CUSTOM_COLORS[i % CUSTOM_COLORS.length] }))
+    d.pivot = d.pivot && isInt(d.pivot.x) && isInt(d.pivot.y) ? { x: d.pivot.x, y: d.pivot.y } : null
+    d.groundY = isInt(d.groundY) ? d.groundY : null
+    d.cells = Array.from({ length: n }, (_, i) => { const c = (d.cells || [])[i] || {}
+      return { points: c.points && typeof c.points === 'object' && !Array.isArray(c.points) ? c.points : {}, offset: { x: isInt(c.offset?.x) ? c.offset.x : 0, y: isInt(c.offset?.y) ? c.offset.y : 0 } } })
+    if (!Array.isArray(d.sequences) || !d.sequences.length) return null
+    d.sequences = d.sequences.map(s => {
+      const frames = (s.frames || []).map(f => ({ id: typeof f.id === 'string' ? f.id : uid(), cell: f.cell, ms: f.ms ?? 100, excluded: !!f.excluded,
+        events: Array.isArray(f.events) ? f.events.map(slug).filter(Boolean) : [] }))
+      const at = (k, i) => typeof s[k] === 'string' ? s[k] : (Number.isInteger(s[i]) && frames[s[i]] ? frames[s[i]].id : null)
+      return { id: s.id || uid(), name: slug(s.name) || 'main', mode: ['loop', 'once', 'reverse', 'pingpong'].includes(s.mode) ? s.mode : 'loop', frames,
+        release: at('release', 'releaseFrame'), loopStart: at('loopStart', 'loopStartFrame'), loopEnd: at('loopEnd', 'loopEndFrame') }
+    })
+    d.attachments = (Array.isArray(d.attachments) ? d.attachments : []).map(t => ({ id: t.id || uid(), name: slug(t.name) || 'attachment', sha256: t.sha256,
+      assetId: t.assetId ?? null, width: t.width | 0, height: t.height | 0, point: t.point, anchor: { x: t.anchor?.x | 0, y: t.anchor?.y | 0 },
+      scale: +t.scale > 0 ? +t.scale : 1, behind: !!t.behind, visible: t.visible !== false, leaveOnRelease: !!t.leaveOnRelease,
+      launch: { vx: +t.launch?.vx || 0, vy: +t.launch?.vy || 0, g: +t.launch?.g || 0 } }))
+    delete d.exportedAt; delete d.howToUse
+    return checkDoc(d) ? d : null
+  }
   const aligned = (f, id) => { const c = cellOf(f), p = c.points[id]; return p ? { x: p.x + c.offset.x, y: p.y + c.offset.y } : null }
   const posOf = (s, id) => id === null ? -1 : s.frames.findIndex(f => f.id === id)
 
@@ -292,6 +356,7 @@ window.animationStudio = function (pic, sources = []) {
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(doc)); $('save').textContent = 'Draft saved on this device' }
     catch { $('save').textContent = 'Storage full · export before closing' }
+    if (cloud.proj && !cloud.loading) { cloud.dirty = true; queueAutosave() }
   }
   function change(label, fn) {
     stop()
@@ -590,16 +655,49 @@ window.animationStudio = function (pic, sources = []) {
     say(W * H > 16777216 ? 'Alpha check skipped for this large sheet.' :
       [blank ? blank + ' empty frames' : '', opaque ? opaque + ' frames without fully transparent pixels' : ''].filter(Boolean).join(' · '))
     save(); render()
-    for (const t of doc.attachments) loadAttImg(t.sha256)
+    doc.attachments.forEach(loadAttImg)
   }
 
   // ---------- attachment images (kept on this device by SHA-256; the draft only stores the reference) ----------
   const IMG = s => 'spitz.animation.img.' + s
-  function loadAttImg(s) {
+  // an attachment's picture: this device's copy, else (signed in) the Sprite Drop file it names, checked by SHA-256
+  function loadAttImg(t) {
+    const s = t.sha256
     if (attImgs[s]) return
     let url; try { url = localStorage.getItem(IMG(s)) } catch {}
-    if (!url) return
-    const im = new Image(); im.onload = () => { attImgs[s] = im; buildAtt(); paint() }; im.src = url
+    if (url) { const im = new Image(); im.onload = () => { attImgs[s] = im; buildAtt(); paint() }; im.src = url; return }
+    if (t.assetId && cloud.sb) fetchAssetImg(t.assetId, s).then(im => { if (im) { attImgs[s] = im; buildAtt(); paint() } })
+  }
+  async function fetchAssetImg(id, want) {
+    try {
+      const { data: row } = await cloud.sb.from('studio_assets').select('id,path,sha256,mime_type').eq('id', id).maybeSingle()
+      if (!row || (want && row.sha256 !== want)) return null
+      const dl = await cloud.sb.storage.from('studio-assets').download(row.path)
+      if (!dl.data) return null
+      const buf = await dl.data.arrayBuffer()
+      if (await sha256(buf) !== row.sha256) { say('An attached Sprite Drop file failed its checksum, so it is not shown.'); return null }
+      const im = new Image(); im.src = URL.createObjectURL(new Blob([buf], { type: row.mime_type || 'image/png' })); await im.decode()
+      return Object.assign(im, { _buf: buf, _row: row })
+    } catch { return null }
+  }
+  // add (or bring back) an attachment for a decoded picture; assetId = the Sprite Drop file it came from, if any
+  function addAttImage(im, s, fileName, assetId) {
+    attImgs[s] = im
+    const existing = doc.attachments.find(t => t.sha256 === s)
+    if (existing) {
+      if (assetId && !existing.assetId) change('', () => { existing.assetId = assetId })
+      attSel = existing.id; buildAtt(); syncAtt(); paint(); say(existing.name + ' is back.'); return
+    }
+    const name = slug(String(fileName || '').replace(/\.[a-z0-9]+$/i, '')) || 'attachment'
+    const pointId = doc.pointTypes.some(t => t.id === 'held_object') ? 'held_object' : doc.pointTypes[0].id
+    const fit = Math.min(1, (w * 0.4) / Math.max(im.naturalWidth, im.naturalHeight))
+    change('', () => {
+      const t = { id: uid(), name, sha256: s, assetId: assetId || null, width: im.naturalWidth, height: im.naturalHeight, point: pointId,
+        anchor: { x: Math.floor(im.naturalWidth / 2), y: Math.floor(im.naturalHeight / 2) }, scale: +fit.toFixed(2),
+        behind: false, visible: true, leaveOnRelease: true, launch: { vx: 0, vy: 0, g: 0 } }
+      doc.attachments.push(t); attSel = t.id
+    })
+    say(`Attached ${name} to ${pointType(pointId).label}. Place that point on each frame (Points tab).`)
   }
   async function addAttFile(file) {
     try {
@@ -609,19 +707,7 @@ window.animationStudio = function (pic, sources = []) {
       const url = await new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = no; fr.readAsDataURL(new Blob([buf], { type: file.type || 'image/png' })) })
       const im = new Image(); im.src = url; await im.decode()
       try { localStorage.setItem(IMG(s), url) } catch { say('This device is out of storage: the image works until you close, so export your JSON.') }
-      attImgs[s] = im
-      const existing = doc.attachments.find(t => t.sha256 === s)
-      if (existing) { attSel = existing.id; buildAtt(); syncAtt(); paint(); say(existing.name + ' is back.'); return }
-      const name = slug(file.name.replace(/\.[a-z0-9]+$/i, '')) || 'attachment'
-      const pointId = doc.pointTypes.some(t => t.id === 'held_object') ? 'held_object' : doc.pointTypes[0].id
-      const fit = Math.min(1, (w * 0.4) / Math.max(im.naturalWidth, im.naturalHeight))
-      change('', () => {
-        const t = { id: uid(), name, sha256: s, width: im.naturalWidth, height: im.naturalHeight, point: pointId,
-          anchor: { x: Math.floor(im.naturalWidth / 2), y: Math.floor(im.naturalHeight / 2) }, scale: +fit.toFixed(2),
-          behind: false, visible: true, leaveOnRelease: true, launch: { vx: 0, vy: 0, g: 0 } }
-        doc.attachments.push(t); attSel = t.id
-      })
-      say(`Attached ${name} to ${pointType(pointId).label}. Place that point on each frame (Points tab).`)
+      addAttImage(im, s, file.name, null)
     } catch (e) { say(e.message || String(e)) }
   }
 
@@ -847,20 +933,12 @@ window.animationStudio = function (pic, sources = []) {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return
     try {
       const d = JSON.parse(await f.text())
-      const back = d && d.version === 2 && Array.isArray(d.cells) ? d : null
-      if (!back) throw Error('That file is not an Animation Studio draft.')
-      if (back.sha256 !== sha) throw Error('That draft belongs to a different sheet (SHA-256 does not match).')
-      // an export carries index-based sequences: rebuild ids
-      const seqs = back.sequences.map(s => {
-        const frames = s.frames.map(fr => ({ id: fr.id || uid(), cell: fr.cell, ms: fr.ms, excluded: !!fr.excluded, events: (fr.events || []).slice() }))
-        const at = (k, i) => s[k] !== undefined ? s[k] : (Number.isInteger(s[i]) && frames[s[i]] ? frames[s[i]].id : null)
-        return { id: s.id || uid(), name: slug(s.name) || 'main', mode: s.mode, frames, release: at('release', 'releaseFrame'), loopStart: at('loopStart', 'loopStartFrame'), loopEnd: at('loopEnd', 'loopEndFrame') }
-      })
-      const next = { ...back, sequences: seqs }
-      delete next.exportedAt; delete next.howToUse
-      if (!checkDoc(next)) throw Error('That draft has values this editor can\'t use.')
+      if (!d || d.version !== 2 || !Array.isArray(d.cells)) throw Error('That file is not an Animation Studio draft.')
+      if (d.sha256 !== sha) throw Error('That draft belongs to a different sheet (SHA-256 does not match).')
+      const next = normalize(d)
+      if (!next) throw Error('That draft has values this editor can\'t use.')
       change('', () => { doc = next; seqI = 0; index = 0 })
-      next.attachments.forEach(t => loadAttImg(t.sha256))
+      next.attachments.forEach(loadAttImg)
       say('Draft imported. Undo puts the old one back.')
     } catch (err) { say(err.message || String(err)) }
   }
@@ -968,6 +1046,227 @@ window.animationStudio = function (pic, sources = []) {
     }
   }
 
+
+  // ---------- cloud (spitz.dev): projects, autosave, versions, review ----------
+  // Only on the Art page, signed in, for a Sprite Drop file. The database does the checks that matter
+  // (owner, exact sheet SHA-256, permanent revisions, decisions only from Kody's own sign-in).
+  const WHO = { spitz: 'you', chatgpt_chat: 'ChatGPT', openai_worker: 'ChatGPT worker', claude: 'Claude', claude_thread: 'Claude' }
+  const STATUS = { draft: 'Draft', in_review: 'Waiting for your review', approved: 'Approved', changes: 'Changes asked', rejected: 'Rejected' }
+  const ago = t => { const x = (Date.now() - new Date(t)) / 1000; return x < 60 ? 'just now' : x < 3600 ? Math.floor(x / 60) + ' min ago' : x < 86400 ? Math.floor(x / 3600) + ' h ago' : new Date(t).toLocaleDateString() }
+  async function rpc(fn, args) {
+    const { data, error } = await cloud.sb.rpc(fn, args)
+    if (error) throw new Error(error.message || String(error))
+    return data
+  }
+  function queueAutosave() {
+    clearTimeout(cloud.timer)
+    if (cloud.conflict) { $('save').textContent = 'Not saved: changed elsewhere'; return }
+    $('save').textContent = 'Saving…'
+    cloud.timer = setTimeout(autosave, 1200)
+  }
+  async function autosave() {
+    if (!cloud.proj || cloud.conflict) return
+    if (cloud.busy) { cloud.timer = setTimeout(autosave, 600); return }
+    cloud.busy = true
+    try {
+      const r = await rpc('studio_anim_autosave', { p_project_id: cloud.proj.id, p_doc: doc, p_draft_version: cloud.dv, p_as: null })
+      if (r.conflict) { cloud.conflict = true; $('save').textContent = 'Not saved: changed elsewhere'; syncCloud(); say(`Someone else (${WHO[r.draft_by] || r.draft_by}) saved this animation since you opened it. Tap Load the newest (Saves tab); your edits stay on this device until then.`) }
+      else { cloud.dv = r.draft_version; $('save').textContent = 'Saved to spitz.dev' }
+    } catch (e) { $('save').textContent = 'Offline · saved on this device'; cloud.dirty = true }
+    cloud.busy = false
+  }
+  async function listProjects() {
+    const { data, error } = await cloud.sb.from('studio_anim_projects').select('id,character,name,status,head_rev,approved_rev,draft_version,updated_at,review_note,review_by')
+      .eq('asset_id', a.id).order('updated_at', { ascending: false })
+    if (error) { cloud.missing = true; return [] }
+    return data || []
+  }
+  async function openProject(id) {
+    stop()
+    const { data: p, error } = await cloud.sb.from('studio_anim_projects').select('*').eq('id', id).maybeSingle()
+    if (error || !p) { say('Could not open that animation.'); return }
+    if (p.source_sha256 !== sha) { say('That animation belongs to a different file.'); return }
+    let raw = p.draft
+    const head = await cloud.sb.from('studio_anim_revisions').select('rev,doc,doc_sha256').eq('project_id', p.id).eq('rev', p.head_rev).maybeSingle()
+    cloud.headSha = head.data?.doc_sha256 || null
+    if (!raw) raw = head.data?.doc
+    const d = normalize(raw)
+    if (!d) { say('The saved animation could not be read by this editor. Its history is safe; try restoring an earlier revision.'); cloud.proj = p; cloud.dv = p.draft_version; await syncCloud(); return }
+    cloud.loading = true
+    cloud.proj = p; cloud.dv = p.draft_version; cloud.conflict = false; cloud.dirty = !!p.draft
+    clearTimeout(cloud.timer)
+    hist = []; fut = []; lastLabel = ''
+    if (d.cols !== doc?.cols || d.rows !== doc?.rows) { $('cols').value = d.cols; $('rows').value = d.rows }
+    doc = d; seqI = 0; index = 0; clamp()
+    try { localStorage.setItem(KEY, JSON.stringify(doc)) } catch {}
+    render(); doc.attachments.forEach(loadAttImg)
+    cloud.loading = false
+    $('save').textContent = 'Opened from spitz.dev'
+    await syncCloud()
+  }
+  async function syncCloud() {
+    if (!cloud.sb) return
+    $('cl-off').hidden = true; $('cl-on').hidden = false
+    if (cloud.missing) { $('cl-on').innerHTML = '<p>Saving to spitz.dev is not switched on yet (the database update hasn\'t been applied). Everything still saves on this device.</p>'; return }
+    const list = cloud.projects = await listProjects()
+    if (cloud.proj) { const fresh = list.find(x => x.id === cloud.proj.id); if (fresh) Object.assign(cloud.proj, fresh) }
+    $('cl-proj').replaceChildren(...list.map(x => new Option(`${x.character} · ${x.name}`, x.id)), new Option('＋ New animation…', '*'))
+    $('cl-proj').value = cloud.proj ? cloud.proj.id : '*'
+    $('cl-new').hidden = !!cloud.proj; $('cl-cur').hidden = !cloud.proj
+    if (!cloud.proj) { if (!$('cl-char').value) $('cl-char').value = slug((a.original_name || '').replace(/\.[a-z0-9]+$/i, '').split(/[_ -]/)[0]) || ''; return }
+    const p = cloud.proj
+    $('cl-status').innerHTML = ''
+    $('cl-status').append(`${p.character} · ${p.name} · revision ${p.head_rev}`, Object.assign(document.createElement('span'), { className: 'badge ' + p.status, textContent: STATUS[p.status] || p.status }),
+      p.approved_rev && p.approved_rev !== p.head_rev ? ` · revision ${p.approved_rev} approved` : '',
+      cloud.dirty ? ' · unsaved edits since this revision' : '', p.status === 'in_review' && p.review_note ? ` · "${p.review_note}"` : '')
+    $('cl-reload').hidden = !cloud.conflict
+    // a decision is only offered when what is on screen IS the stored newest revision
+    const showDecide = p.status === 'in_review' && !cloud.dirty && !cloud.conflict
+    $('cl-decide').hidden = !showDecide
+    if (showDecide) $('cl-dwhat').textContent = `Revision ${p.head_rev} · checksum ${String(cloud.headSha).slice(0, 12)}. Only your own spitz.dev sign-in can decide. Approving it never approves the artwork.`
+    else if (p.status === 'in_review' && cloud.dirty) $('cl-dwhat').textContent = ''
+    const [revs, aps] = await Promise.all([
+      cloud.sb.from('studio_anim_revisions').select('rev,doc_sha256,summary,by_agent,at,restored_from').eq('project_id', p.id).order('rev', { ascending: false }).limit(50),
+      cloud.sb.from('studio_anim_approvals').select('rev,verdict,note,at').eq('project_id', p.id).order('id', { ascending: false })])
+    const verdicts = {}; for (const x of aps.data || []) (verdicts[x.rev] ||= []).push(x)
+    $('cl-hist').replaceChildren(...(revs.data || []).map(r => {
+      const box = document.createElement('div'); box.className = 'h' + (r.rev === p.head_rev ? ' head' : '')
+      const line = document.createElement('p'); line.textContent = `r${r.rev} · ${WHO[r.by_agent] || r.by_agent} · ${ago(r.at)}` + (r.summary ? ` · ${r.summary}` : '')
+      for (const v of verdicts[r.rev] || []) line.append(Object.assign(document.createElement('span'), { className: 'badge ' + v.verdict, textContent: v.verdict + (v.note ? ': ' + v.note : '') }))
+      const row = document.createElement('div'); row.className = 'row'
+      const cmp = Object.assign(document.createElement('button'), { textContent: 'Compare' }); cmp.onclick = () => compareRev(r.rev)
+      row.append(cmp)
+      if (r.rev !== p.head_rev) { const rs = Object.assign(document.createElement('button'), { textContent: 'Restore' }); rs.onclick = () => restoreRev(r.rev, rs); row.append(rs) }
+      box.append(line, row); return box
+    }))
+  }
+  // what changed between a stored revision and what is on screen, in plain words
+  function diffDocs(x, y) {
+    const out = [], seqs = s => Object.fromEntries(s.sequences.map(q => [q.name, q]))
+    if (x.cols !== y.cols || x.rows !== y.rows) out.push(`grid ${x.cols}×${x.rows} → ${y.cols}×${y.rows}`)
+    const A = seqs(x), B = seqs(y)
+    for (const n in A) if (!B[n]) out.push(`sequence ${n} removed`)
+    for (const n in B) {
+      if (!A[n]) { out.push(`sequence ${n} added (${B[n].frames.length} frames)`); continue }
+      const fa = A[n].frames, fb = B[n].frames, bits = []
+      if (fa.length !== fb.length) bits.push(`${fa.length} → ${fb.length} frames`)
+      if (fa.map(f => f.cell).join() !== fb.map(f => f.cell).join() && fa.length === fb.length) bits.push('frame order')
+      const ms = fb.filter((f, i) => fa[i] && fa[i].ms !== f.ms).length; if (ms) bits.push(`${ms} timings`)
+      const ev = fb.filter((f, i) => fa[i] && fa[i].events.join() !== f.events.join()).length; if (ev) bits.push(`${ev} frames' events`)
+      const ex = fb.filter((f, i) => fa[i] && fa[i].excluded !== f.excluded).length; if (ex) bits.push(`${ex} excluded`)
+      const pos = (q, id) => q.frames.findIndex(f => f.id === id)
+      if (pos(A[n], A[n].release) !== pos(B[n], B[n].release)) bits.push('release frame')
+      if (A[n].mode !== B[n].mode) bits.push(`playback ${A[n].mode} → ${B[n].mode}`)
+      if (bits.length) out.push(`${n}: ${bits.join(', ')}`)
+    }
+    if (x.cols === y.cols && x.rows === y.rows) {
+      let pts = 0, offs = 0
+      y.cells.forEach((c, i) => { const o = x.cells[i]; if (JSON.stringify(o.points) !== JSON.stringify(c.points)) pts++; if (o.offset.x !== c.offset.x || o.offset.y !== c.offset.y) offs++ })
+      if (pts) out.push(`points changed on ${pts} cells`); if (offs) out.push(`offsets changed on ${offs} cells`)
+    }
+    if (x.groundY !== y.groundY) out.push('ground line'); if (JSON.stringify(x.pivot) !== JSON.stringify(y.pivot)) out.push('pivot')
+    const at = d => d.attachments.map(t => `${t.name}@${t.point}:${t.scale}:${t.anchor.x},${t.anchor.y}:${t.leaveOnRelease}:${t.launch.vx},${t.launch.vy},${t.launch.g}`).sort().join('|')
+    if (at(x) !== at(y)) out.push('attachments')
+    if (x.pointTypes.map(t => t.id).join() !== y.pointTypes.map(t => t.id).join()) out.push('point list')
+    return out
+  }
+  async function compareRev(rev) {
+    const { data } = await cloud.sb.from('studio_anim_revisions').select('doc').eq('project_id', cloud.proj.id).eq('rev', rev).maybeSingle()
+    const old = normalize(data?.doc)
+    if (!old) return say(`Revision ${rev} could not be read.`)
+    const d = diffDocs(old, doc)
+    say(d.length ? `On screen vs revision ${rev}: ${d.join(' · ')}.` : `On screen is the same as revision ${rev}.`)
+  }
+  let restoreArmed = null
+  async function restoreRev(rev, btn) {
+    if (restoreArmed !== rev) { restoreArmed = rev; btn.textContent = 'Tap again to restore'; return }
+    restoreArmed = null
+    try {
+      clearTimeout(cloud.timer)
+      const r = await rpc('studio_anim_restore', { p_project_id: cloud.proj.id, p_rev: rev, p_base_rev: cloud.proj.head_rev, p_as: null })
+      if (r.conflict) return say('Someone saved a newer revision first. Load the newest and try again.')
+      say(`Revision ${rev} restored as revision ${r.rev}. Nothing was deleted.`)
+      await openProject(cloud.proj.id)
+    } catch (e) { say(e.message) }
+  }
+  async function commitNow(summary) {
+    clearTimeout(cloud.timer)
+    const r = await rpc('studio_anim_commit', { p_project_id: cloud.proj.id, p_doc: doc, p_base_rev: cloud.proj.head_rev, p_summary: summary || null, p_as: null })
+    if (r.conflict) { cloud.conflict = true; await syncCloud(); throw new Error('Someone saved a newer revision first. Load the newest, then save again.') }
+    cloud.dv = r.draft_version; cloud.dirty = false; cloud.headSha = r.doc_sha256; cloud.proj.head_rev = r.rev
+    return r
+  }
+  if (cloud.sb) {
+    $('attdrop').hidden = false
+    $('cl-proj').onchange = async () => {
+      const v = $('cl-proj').value
+      if (v === '*') { cloud.proj = null; await syncCloud(); return }
+      await openProject(v)
+    }
+    $('cl-create').onclick = async () => {
+      const character = slug($('cl-char').value), name = slug($('cl-name').value)
+      if (!character || !name) return say('Give it a character (hoop_bud) and an animation name (jump_shot).')
+      try {
+        const r = await rpc('studio_anim_create', { p_asset_id: a.id, p_character: character, p_name: name, p_doc: doc, p_summary: 'First version', p_as: null })
+        say(`Saved to spitz.dev as ${character} · ${name}, revision 1.`)
+        await openProject(r.project_id)
+      } catch (e) { say(e.message) }
+    }
+    $('cl-commit').onclick = async () => {
+      try { const r = await commitNow($('cl-sum').value.trim()); $('cl-sum').value = ''; say(r.unchanged ? `No changes since revision ${r.rev}.` : `Saved revision ${r.rev}.`); await syncCloud() }
+      catch (e) { say(e.message) }
+    }
+    $('cl-review').onclick = async () => {
+      try {
+        if (cloud.dirty || !cloud.proj.head_rev) await commitNow('Sent for review')
+        await rpc('studio_anim_request_review', { p_project_id: cloud.proj.id, p_rev: cloud.proj.head_rev, p_note: $('cl-rnote').value.trim() || null, p_as: null })
+        $('cl-rnote').value = ''; say(`Revision ${cloud.proj.head_rev} sent for review.`); await syncCloud()
+      } catch (e) { say(e.message) }
+    }
+    $('cl-reload').onclick = () => openProject(cloud.proj.id)
+    let pending = null, deciding = false
+    root.querySelectorAll('#cl-decide [data-v]').forEach(b => b.onclick = async () => {
+      const v = b.dataset.v, note = $('cl-note').value.trim()
+      if (deciding) return
+      if (v !== 'approved' && pending !== v) { pending = v; $('cl-said').textContent = `Tap ${v === 'changes' ? 'Changes' : 'Reject'} again to send.`; if (v === 'changes') $('cl-note').focus(); return }
+      if (v === 'changes' && note.length < 2) { $('cl-said').textContent = 'Say what to change.'; return }
+      pending = null; deciding = true; $('cl-said').textContent = 'Saving…'
+      try {
+        const r = await rpc('studio_anim_decide', { p_project_id: cloud.proj.id, p_rev: cloud.proj.head_rev, p_doc_sha256: cloud.headSha, p_verdict: v,
+          p_note: note || null, p_method: 'spitz_dev_page', p_device: opts.device || null })
+        $('cl-note').value = ''; $('cl-said').textContent = ''
+        say(v === 'approved' ? `Approved revision ${r.rev}.` : v === 'changes' ? `Changes asked on revision ${r.rev}.` : `Revision ${r.rev} rejected.`)
+        await syncCloud()
+      } catch (e) { $('cl-said').textContent = e.message }
+      deciding = false
+    })
+    // pick an attachment picture from Sprite Drop (checked by SHA-256 before use)
+    $('attdrop').onclick = async () => {
+      const box = $('cl-pick')
+      if (!box.hidden) { box.hidden = true; return }
+      box.hidden = false; box.textContent = 'Loading…'
+      const { data, error } = await cloud.sb.from('studio_assets').select('id,original_name,file_name,width,height,status,path,sha256')
+        .in('status', ['approved', 'ready', 'held']).neq('id', a.id).order('created_at', { ascending: false }).limit(40)
+      if (error) { box.textContent = error.message; return }
+      const urls = {}
+      if (data.length) { const su = await cloud.sb.storage.from('studio-assets').createSignedUrls(data.map(x => x.path), 600); (su.data || []).forEach((u, i) => { urls[data[i].id] = u.signedUrl }) }
+      box.replaceChildren(...data.map(x => {
+        const b = document.createElement('button')
+        if (urls[x.id]) b.append(Object.assign(document.createElement('img'), { src: urls[x.id], alt: '' }))
+        b.append(`${x.original_name || x.file_name} · ${x.width}×${x.height}` + (x.status === 'held' ? ' · not approved yet' : ''))
+        b.onclick = async () => {
+          box.textContent = 'Checking the file…'
+          const im = await fetchAssetImg(x.id, x.sha256)
+          box.hidden = true
+          if (!im) return say('That file could not be opened or failed its checksum.')
+          addAttImage(im, x.sha256, x.original_name || x.file_name, x.id)
+        }
+        return b
+      }))
+      if (!data.length) box.textContent = 'No other pictures yet.'
+    }
+  }
+
   // ---------- open ----------
   let draft = null
   try { const d = JSON.parse(localStorage.getItem(KEY)); if (checkDoc(d)) draft = d } catch {}
@@ -981,16 +1280,24 @@ window.animationStudio = function (pic, sources = []) {
   if (draft) slice(draft.cols, draft.rows, draft)
   else if (valid(c, r)) slice(c, r)
   else slice(1, 1)
+  if (cloud.sb) (async () => {
+    const list = await listProjects()
+    const want = list.find(x => x.id === opts.project) || (list.length && !opts.project ? list[0] : null)
+    if (want) await openProject(want.id); else await syncCloud()
+    if (opts.project && want) tab('cloud')
+  })()
   const observer = new ResizeObserver(() => { if (dlg.open) paint() })
   observer.observe($('stage'))
   dlg.onclose = () => {
     stop(); observer.disconnect(); host.remove()
+    if (cloud.proj && cloud.dirty && !cloud.conflict) { clearTimeout(cloud.timer); autosave() }
     document.documentElement.style.overflow = lock[0]; document.body.style.overflow = lock[1]
     if (typeof pic.onClose === 'function') pic.onClose()
   }
   // for tests and future tools (P2/P3 read the same document)
   return { get doc() { return doc }, get index() { return index }, get sequence() { return seqI }, exported, close: () => dlg.close(),
-    attPos: id => { const t = doc.attachments.find(x => x.id === id); return t ? attPos(t) : null }, go }
+    attPos: id => { const t = doc.attachments.find(x => x.id === id); return t ? attPos(t) : null }, go,
+    get cloud() { return { project: cloud.proj && { ...cloud.proj }, draftVersion: cloud.dv, dirty: cloud.dirty, conflict: cloud.conflict, headSha: cloud.headSha } }, flush: () => { clearTimeout(cloud.timer); return autosave() } }
 }
 window.animationStudio.sha256 = sha256
 })()
