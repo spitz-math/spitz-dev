@@ -34,7 +34,7 @@ const ok = name => { passed++; console.log('ok', name) }
     assert.deepStrictEqual(await p.locator('.prov .cost').allInnerTexts(), ['Your ChatGPT plan', 'Free', 'Paid per picture', 'Off', 'Off'])
     assert.ok(await p.locator('#art-send').isHidden(), 'no Send without a spitz.dev sheet')
     const brief = await p.locator('#art-brief').textContent()
-    assert.match(brief, /columns x \d+ rows of \d+ x \d+ px cells/)
+    assert.match(brief, /columns? x \d+ rows? of \d+ x \d+ px cells/)
     assert.match(brief, /same number of fingers/)
     ok('redraw brief from the jump shot demo; paid and off makers labelled ' + tag)
 
