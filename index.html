@@ -819,13 +819,16 @@ async function renderTask(id, quiet) {
     const game = pruns[0] && pruns[0].game
     const dq = game ? await sb.rpc('studio_playtest_current_decisions', { p_game: game }) : { data: [] }
     const decisions = Object.fromEntries((dq.data || []).map(x => [x.fingerprint, x]))
+    // full decision history (owner read): "came back" = his decision as of each run's start, not only the newest one
+    const hq = game ? await sb.from('studio_playtest_decisions').select('fingerprint,decision,decided_at').eq('game', game).order('decided_at', { ascending: true }).limit(1000) : { data: [] }
+    const history = hq.error ? null : (hq.data || [])
     const evIds = [...new Set(pruns.flatMap(r => (r.evidence || []).map(e => e.asset_id)))].filter(x => !assets.some(a => a.id === x))
     if (evIds.length) { const q = await sb.from('studio_assets').select('id,task_id,file_name,width,height,size_bytes,note,path,created_at').in('id', evIds); assets = assets.concat(q.data || []) }
     if (request !== drawerRequest) return
     const u = assets.length ? await signedUrls(assets) : () => null
     const shots = {}
     pruns.forEach(r => (r.evidence || []).forEach(e => { shots[e.asset_id] = { url: u(e.asset_id), label: e.label || '' } }))
-    pt = { task: t, runs: pruns, decisions, shots, error: pr.error && pr.error.message, evidence: Object.keys(shots) }
+    pt = { task: t, runs: pruns, decisions, history, shots, error: pr.error && pr.error.message, evidence: Object.keys(shots) }
   }
   // Phase 2/3: is the task ready to hand on, and where each picture stands (draft / failed / approved / ready)
   let rd = null; const st = {}, val = {}

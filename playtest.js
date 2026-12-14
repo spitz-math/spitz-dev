@@ -40,7 +40,14 @@
   /* Everything Kody can act on in one run, with his newest decision applied.
      Measured: checks that failed, errored or were flaky (fingerprint = check id). AI: review findings that are concerns
      (fingerprint r:<question> / ai:<slug>); ok answers are listed apart, cannot_tell too. not_run is coverage, not a finding. */
-  function findingsOf(run, decisions = {}) {
+  /* history (optional) = every decision for the game, any order. "came back" uses Kody's newest decision AS OF the run's start,
+     so a later Discuss or Ignore tap on the repeat does not erase it. Without history, the current decision is used. */
+  function asOf(history, fp, t) {
+    let best = null
+    for (const d of history || []) if (d.fingerprint === fp && d.decided_at && new Date(d.decided_at) < t && (!best || new Date(d.decided_at) >= new Date(best.decided_at))) best = d
+    return best
+  }
+  function findingsOf(run, decisions = {}, history = null) {
     const measured = (run.checks || []).filter(c => ['fail', 'errored', 'flaky'].includes(c.status))
       .map(c => ({ src: 'check', fp: c.id, title: c.id, status: c.status, detail: c.detail || '', sev: c.status === 'flaky' ? 1 : 3 }))
     const rv = run.review && run.review.state === 'ok' ? run.review.findings || [] : []
@@ -49,8 +56,9 @@
     const tag = f => {
       const d = decisions[f.fp]
       // "came back" = Kody marked it fixed BEFORE this run started and it shows up again; a Fix tap on this run is just his fix list
-      const before = !!d && !!d.decided_at && !!run.started_at && new Date(d.decided_at) < new Date(run.started_at)
-      return { ...f, decision: d ? d.decision : null, reason: d ? d.reason : null, cameBack: !!d && d.decision === 'fix' && before, ignored: !!d && d.decision === 'ignore' }
+      const start = run.started_at ? new Date(run.started_at) : null
+      const then = !start ? null : history ? asOf(history, f.fp, start) : d && d.decided_at && new Date(d.decided_at) < start ? d : null
+      return { ...f, decision: d ? d.decision : null, reason: d ? d.reason : null, cameBack: !!then && then.decision === 'fix', ignored: !!d && d.decision === 'ignore' }
     }
     const order = (a, b) => (b.cameBack - a.cameBack) || (b.sev - a.sev) || a.fp.localeCompare(b.fp)
     const all = [...measured, ...ai].map(tag)
@@ -79,9 +87,12 @@
       const x = cb[fp] || 'not asked', y = ca[fp] || 'not asked'
       return { id: fp, before: x, after: y, kind: x === y ? 'same' : y === 'concern' ? 'regression' : x === 'concern' && y === 'ok' ? 'fixed' : 'changed' }
     })
+    // a run that did not complete proves nothing: no "fixed" or "regression" labels at all, only same / changed
+    const comparable = outcomeOf(before) !== 'did_not_run' && outcomeOf(after) !== 'did_not_run'
+    if (!comparable) for (const r of [...rows, ...ai]) if (r.kind === 'fixed' || r.kind === 'regression') r.kind = 'changed'
     const rank = { regression: 0, lost: 1, fixed: 2, changed: 3, same: 4 }
     const by = (p, q) => rank[p.kind] - rank[q.kind] || p.id.localeCompare(q.id)
-    return { checks: rows.sort(by), ai: ai.sort(by), comparable: outcomeOf(before) !== 'did_not_run' && outcomeOf(after) !== 'did_not_run' }
+    return { checks: rows.sort(by), ai: ai.sort(by), comparable }
   }
 
   // ---------- HTML ----------
@@ -112,8 +123,8 @@
     return `<div class="ptcard bad"><b>Playtest did not run</b><p>${esc(run.status_detail || run.status)} · run ${run.id} on <code>${esc(c7(run.commit_sha))}</code> · ${esc(run.status)}</p>
       <p class="ptsub">Nothing from this run counts as passed.</p><div class="row"><button class="ptb" data-pt="retest" data-run="${run.id}">Retest</button></div></div>`
   }
-  function resultsCard(run, decisions, shots) {
-    const h = headline(run), F = findingsOf(run, decisions)
+  function resultsCard(run, decisions, shots, history) {
+    const h = headline(run), F = findingsOf(run, decisions, history)
     const strip = (run.evidence || []).filter(e => e.kind === 'screenshot' && shots[e.asset_id]).map(e =>
       `<a class="ptshot" href="${esc(shots[e.asset_id].url || '#')}" target="_blank" rel="noopener">${shots[e.asset_id].url ? `<img src="${esc(shots[e.asset_id].url)}" alt="${esc(e.label || 'screenshot')}" loading="lazy">` : ''}<span>${esc(e.label || '')}</span></a>`).join('')
     const rv = run.review
@@ -155,7 +166,7 @@
     if (show) {
       const prev = done.find(r => r !== show && new Date(r.started_at) < new Date(show.started_at))
       if (show.kind === 'retest' && prev) html += compareCard(prev, show)
-      html += resultsCard(show, ctx.decisions || {}, ctx.shots || {})
+      html += resultsCard(show, ctx.decisions || {}, ctx.shots || {}, ctx.history || null)
     }
     const older = runs.filter(r => r !== latest && r !== show)
     if (older.length) html += `<details class="ptfold"><summary>Earlier runs (${older.length})</summary><ul>${older.map(r => `<li>Run ${r.id} · ${esc(r.kind)} · <code>${esc(c7(r.commit_sha))}</code> · ${esc(WORDS[outcomeOf(r)])} · ${ago(r.started_at)}</li>`).join('')}</ul></details>`
@@ -180,11 +191,19 @@
         if (r && r.error) { b.disabled = false; b.insertAdjacentHTML('afterend', `<span class="err"> ${esc(r.error.message || r.error)}</span>`); return }
         return api.refresh()
       }
+      // One action at a time per finding: every button of the finding stays locked until the page refreshes or it fails.
+      if (li && li.dataset.busy) return
+      const lock = on => { if (on) li.dataset.busy = '1'; else delete li.dataset.busy; li.querySelectorAll('button').forEach(x => { x.disabled = on }) }
+      const fail = (msg, keep) => {   // keep = leave his words in the box; show the error under them
+        lock(false)
+        if (!keep) return say(box, msg, true)
+        let er = box.querySelector('.pterr'); if (!er) { er = document.createElement('p'); er.className = 'pterr'; box.appendChild(er) }
+        er.innerHTML = `<span class="err">${esc(msg)}</span>`
+      }
       if (act === 'fix') {
-        b.disabled = true
+        lock(true)
         const r = await api.decide(fp, 'fix', null, run && run.id)
-        b.disabled = false
-        if (r && r.error) return say(box, r.error.message || r.error, true)
+        if (r && r.error) return fail(r.error.message || r.error)
         return api.refresh()
       }
       // Ignore (optional reason) and Discuss (his words go to Claude) open a small box under the finding
@@ -193,15 +212,20 @@
         ? `<label class="ptlab">Why ignore it? (optional)<input class="ptin" maxlength="300"></label><button class="ptb" data-go="ignore">Ignore it</button>`
         : `<label class="ptlab">What do you want to ask or say?<textarea class="ptin" rows="2" maxlength="1500"></textarea></label><button class="ptb" data-go="discuss">Send to Claude</button>`
       const input = box.querySelector('.ptin'); input.focus()
-      box.querySelector('[data-go]').onclick = async e => {
+      let saved = null   // Discuss: the decision is saved once; a retry after a failed hand-off only re-sends the message
+      box.querySelector('[data-go]').onclick = async () => {
+        if (li.dataset.busy) return
         const text = input.value.trim()
         if (act === 'discuss' && text.length < 3) { input.setAttribute('aria-invalid', 'true'); input.placeholder = 'Write a few words first.'; return }
-        e.target.disabled = true
-        const r = await api.decide(fp, act, text || null, run && run.id)
-        if (r && r.error) { e.target.disabled = false; return say(box, r.error.message || r.error, true) }
+        lock(true)
+        if (saved === null || saved !== text) {
+          const r = await api.decide(fp, act, text || null, run && run.id)
+          if (r && r.error) return fail(r.error.message || r.error, true)
+          saved = text
+        }
         if (act === 'discuss') {
-          const p = await api.post(`Discuss ${fp}: ${text}`, true)
-          if (p && p.error) { e.target.disabled = false; return say(box, p.error.message || p.error, true) }
+          const p = await api.post(`Discuss ${fp} (run ${run ? run.id : '?'}): ${text}`, true)
+          if (p && p.error) return fail(`Saved, but it did not reach Claude: ${p.error.message || p.error}. Tap Send again.`, true)
         }
         return api.refresh()
       }

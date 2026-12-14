@@ -46,6 +46,13 @@ ok('compare: AI concern that became ok is fixed', C.ai.find(r => r.id === 'r:kin
 C = P.compare(base, { ...retest, checks: [{ id: 't:king', status: 'not_run' }] })
 ok('compare: a check that did not run after the fix is "lost", never "fixed"', C.checks.find(r => r.id === 't:king').kind === 'lost')
 ok('compare: no compare against a run that did not run', !P.compare(base, { ...retest, status: 'errored' }).comparable)
+const half = P.compare(base, { ...retest, status: 'errored' })
+ok('compare: a run that did not complete gets no fixed or regression labels', !half.checks.concat(half.ai).some(r => r.kind === 'fixed' || r.kind === 'regression'), half)
+const H = [{ fingerprint: 't:end', decision: 'fix', decided_at: T0 }, { fingerprint: 't:end', decision: 'discuss', decided_at: T2 }]
+F = P.findingsOf(base, { 't:end': H[1] }, H)
+ok('came back uses his decision as of the run start: a later Discuss does not erase it', F.measured[0].fp === 't:end' && F.measured[0].cameBack && F.measured[0].decision === 'discuss', F.measured)
+F = P.findingsOf(base, { 't:end': { decision: 'fix', decided_at: T2 } }, [{ fingerprint: 't:end', decision: 'fix', decided_at: T2 }])
+ok('with history, a Fix tapped on this run is still not came back', !F.measured.find(f => f.fp === 't:end').cameBack)
 const args = P.newTaskArgs(' Burger Blaster ', 'the King fight feels unfair', '')
 ok('new playtest: playtest job on Claude\'s turn in spitz-arcade', args.p_job_type === 'playtest' && args.p_turn === 'claude' && args.p_project === 'spitz-arcade' && args.p_title === 'Playtest: Burger Blaster', args)
 ok('new playtest: focus and live build in the brief', /Kody's focus: the King fight/.test(args.p_brief) && /origin\/main/.test(args.p_brief))
@@ -76,9 +83,9 @@ window.supabase = { createClient: () => ({
     if (fn === 'studio_now') return { data: { tasks: [], health: {} }, error: null }
     if (fn === 'studio_task_activity') return { data: [], error: null }
     if (fn === 'studio_playtest_current_decisions') return { data: ${JSON.stringify(decisions)}, error: null }
-    if (fn === 'studio_playtest_decide') return { data: { decision_id: 1 }, error: null }
+    if (fn === 'studio_playtest_decide') { if (window.__decideDelay) await new Promise(r => setTimeout(r, window.__decideDelay)); return { data: { decision_id: 1 }, error: null } }
     if (fn === 'studio_playtest_cancel') return { data: { outcome: 'did_not_run' }, error: null }
-    if (fn === 'studio_post_message') return { data: { ok: true }, error: null }
+    if (fn === 'studio_post_message') { if (window.__failPost > 0) { window.__failPost--; return { data: null, error: { message: 'network down' } } } return { data: { ok: true }, error: null } }
     if (fn === 'studio_create_task') return { data: { task: { id: 'pt' } }, error: null }
     return { data: null, error: null }
   } }) }
@@ -128,8 +135,27 @@ async function drawer(runs, decisions = []) {
   await D.page.fill('.ptf[data-fp="t:end"] .ptin', 'is this flaky on main too?'); await D.page.click('.ptf[data-fp="t:end"] [data-go="discuss"]'); await D.page.waitForTimeout(150)
   c = await D.calls()
   const post = c.find(x => x.fn === 'studio_post_message')
-  ok('Discuss records the decision and asks Claude on the task', c.some(x => x.fn === 'studio_playtest_decide' && x.args.p_decision === 'discuss') && post && /^Discuss t:end: is this flaky/.test(post.args.p_body) && post.args.p_set_turn === 'claude', post)
+  ok('Discuss records the decision and asks Claude on the task', c.some(x => x.fn === 'studio_playtest_decide' && x.args.p_decision === 'discuss') && post && /^Discuss t:end \(run 1\): is this flaky/.test(post.args.p_body) && post.args.p_set_turn === 'claude', post)
   ok('no merge, deploy or approval calls', !c.some(x => /merge|deploy|approve|review_asset|mark_ready/.test(x.fn)))
+  await D.browser.close()
+
+  // one action at a time per finding, and a failed hand-off keeps his words
+  D = await drawer([base])
+  await D.page.evaluate(() => { window.__decideDelay = 400; const li = document.querySelector('.ptf[data-fp="t:king"]')
+    li.querySelector('[data-pt="fix"]').click(); li.querySelector('[data-pt="fix"]').click(); li.querySelector('[data-pt="discuss"]').click() })
+  ok('while Fix is saving, every button of that finding is locked', await D.page.$eval('.ptf[data-fp="t:king"]', li => [...li.querySelectorAll('button')].every(b => b.disabled) && li.querySelector('.ptbox').hidden))
+  await D.page.waitForTimeout(600)
+  c = await D.calls()
+  ok('a double tap on Fix writes one decision', c.filter(x => x.fn === 'studio_playtest_decide').length === 1, c)
+  await D.page.evaluate(() => { window.__decideDelay = 0; window.__failPost = 1 })
+  await D.page.click('.ptf[data-fp="t:end"] [data-pt="discuss"]'); await D.page.fill('.ptf[data-fp="t:end"] .ptin', 'why does the end screen fail?')
+  await D.page.click('.ptf[data-fp="t:end"] [data-go="discuss"]'); await D.page.waitForTimeout(150)
+  const kept = await D.page.$eval('.ptf[data-fp="t:end"] .ptbox', b => ({ v: b.querySelector('.ptin') && b.querySelector('.ptin').value, err: b.textContent }))
+  ok('a failed hand-off keeps his words and says it did not reach Claude', kept.v === 'why does the end screen fail?' && /did not reach Claude/.test(kept.err), kept)
+  await D.page.click('.ptf[data-fp="t:end"] [data-go="discuss"]'); await D.page.waitForTimeout(150)
+  c = await D.calls()
+  ok('Send again re-sends only the message, not a second decision', c.filter(x => x.fn === 'studio_playtest_decide' && x.args.p_decision === 'discuss').length === 1 && c.filter(x => x.fn === 'studio_post_message').length === 2, c)
+  ok('no page errors (locks and retries)', D.errors.length === 0, D.errors)
   ok('no page errors (completed run)', D.errors.length === 0, D.errors)
   await D.browser.close()
 
