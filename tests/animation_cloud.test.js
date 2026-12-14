@@ -236,6 +236,22 @@ async function setup(p, opts = {}) {
     assert.doesNotMatch(before, /ANIMATIONS WAITING/)
     assert.deepStrictEqual(errors, [])
     ok('Art page lists animations waiting for review')
+    // Playtest Loop P6: playtest screenshots are evidence, not art, so the queue does not ask Kody to decide them
+    const ev = await p.evaluate(async () => {
+      sb = fakeAnimBackend({})
+      const pt = '11111111-2222-4333-8444-555555555555', rv = '66666666-7777-4888-8999-aaaaaaaaaaaa', art = '12345678-1234-4234-8234-123456789abc'
+      const pic = (id, task_id) => ({ id, task_id, path: 'p/' + id, original_name: id + '.png', file_name: id + '.png', width: 10, height: 10, made_by: 'claude', status: 'held', created_at: new Date().toISOString() })
+      sb.T.studio_assets.push(pic('shot-a', pt), pic('shot-b', rv), pic('real-art', art), pic('loose', 'rook-and-ruin/wolf'))
+      sb.T.studio_tasks = [{ id: pt, title: 'Playtest: Burger Blaster', job_type: 'playtest' }, { id: rv, title: 'Playtest review: burger_blaster (11111111)', job_type: 'text' },
+        { id: art, title: 'Wolf sheet', job_type: 'new' }]
+      await queue(); return document.getElementById('app').innerHTML
+    })
+    assert.match(ev, /2 pictures waiting for you/)
+    assert.match(ev, /real-art\.png/); assert.match(ev, /loose\.png/)
+    assert.doesNotMatch(ev, /shot-a|shot-b/)
+    assert.match(ev, /2 playtest screenshots are not listed: they are test evidence, not art/)
+    assert.deepStrictEqual(errors, [])
+    ok('Art page leaves playtest screenshots out of the decision queue')
     await p.close()
   }
   await browser.close()
