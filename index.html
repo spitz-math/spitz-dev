@@ -224,6 +224,8 @@ body.signed{min-height:100vh}
 <link rel="stylesheet" href="now.css">
 <link rel="stylesheet" href="studio-nav.css">
 <script src="studio-nav.js"></script>
+<link rel="stylesheet" href="playtest.css">
+<script src="playtest.js"></script>
 </head>
 <body>
 <div id="app"></div>
@@ -353,7 +355,7 @@ function shell() {
   document.body.classList.add('signed')
   app.innerHTML = `<studio-nav data-page="${view}"><div class="nowtools">
       <select id="proj" aria-label="Filter by project"></select><input type="search" id="q" aria-label="Find a task" placeholder="Search">
-      <button class="make" id="new">+ New task</button></div></studio-nav>
+      <button class="make sec" id="ptnew" title="Claude plays one game on an exact build and reports">Playtest a game</button><button class="make" id="new">+ New task</button></div></studio-nav>
     <div id="compacttools"></div><main><h1 id="workspacetitle" class="sr-only"></h1><div id="board"></div>
     <footer class="deskfoot"><p class="sub" id="status"></p><details class="account"><summary>Account</summary><div>
       <span class="sub" id="who"></span><button id="bell">Phone alerts</button><button id="key">Set password</button>
@@ -393,6 +395,7 @@ function shell() {
     else window.scrollTo(0, 0)
   })
   $('new').onclick = () => newTask()
+  $('ptnew').onclick = () => newPlaytest()
   $('q').oninput = e => { query = e.target.value.trim().toLowerCase(); renderBoard() }
   $('proj').onchange = e => { project = e.target.value; pref('project', project); renderBoard() }
   $('shade').onclick = closeTask
@@ -807,6 +810,23 @@ async function renderTask(id, quiet) {
     sb.from('studio_worker_runs').select('id,status,detail,created_at,finished_at,step,heartbeat_at,task_version,done_assets,pics:plan->images').eq('task_id', id).order('id', { ascending: false }).limit(1),
     sb.rpc('studio_task_activity', { p_task_id: id })])
   if (request !== drawerRequest) return
+  // Playtest Loop P4: runs, Kody's decisions and the evidence pictures of a playtest task (playtest.js draws them)
+  let pt = null
+  if (t.job_type === 'playtest' && window.SpitzPlaytest) {
+    const pr = await sb.from('studio_playtest_runs').select('*').eq('task_id', id).order('started_at', { ascending: false }).limit(10)
+    if (request !== drawerRequest) return
+    const pruns = pr.data || []
+    const game = pruns[0] && pruns[0].game
+    const dq = game ? await sb.rpc('studio_playtest_current_decisions', { p_game: game }) : { data: [] }
+    const decisions = Object.fromEntries((dq.data || []).map(x => [x.fingerprint, x]))
+    const evIds = [...new Set(pruns.flatMap(r => (r.evidence || []).map(e => e.asset_id)))].filter(x => !assets.some(a => a.id === x))
+    if (evIds.length) { const q = await sb.from('studio_assets').select('id,task_id,file_name,width,height,size_bytes,note,path,created_at').in('id', evIds); assets = assets.concat(q.data || []) }
+    if (request !== drawerRequest) return
+    const u = assets.length ? await signedUrls(assets) : () => null
+    const shots = {}
+    pruns.forEach(r => (r.evidence || []).forEach(e => { shots[e.asset_id] = { url: u(e.asset_id), label: e.label || '' } }))
+    pt = { task: t, runs: pruns, decisions, shots, error: pr.error && pr.error.message, evidence: Object.keys(shots) }
+  }
   // Phase 2/3: is the task ready to hand on, and where each picture stands (draft / failed / approved / ready)
   let rd = null; const st = {}, val = {}
   if (TT) {
@@ -829,7 +849,7 @@ async function renderTask(id, quiet) {
     : run ? `${RUN[run.status] || run.status} · ${ago(run.finished || run.at)}` : ''
   const gptTurn = t.turn === 'openai_worker' && t.status === 'open'
   const byId = Object.fromEntries(assets.map(a => [a.id, a]))
-  const shown = new Set()
+  const shown = new Set(pt ? pt.evidence : []) // playtest screenshots sit in the playtest card, not the loose strip
   const VAL = { PASS: ['pass', 'check passed'], FAIL: ['fail', 'check failed'], INDETERMINATE: ['ind', "check can't tell"], 'SPEC ERROR': ['fail', 'check spec error'] }
   const review = a => {
     const s = st[a.id]; if (!TT || !s) return ''
@@ -874,7 +894,7 @@ async function renderTask(id, quiet) {
   const unavailable = a => a !== 'note' && (blockHand || (a === 'openai_worker' && noWorker))
   const turnTxt = t.status === 'done' ? 'Done' : t.turn ? `${WHO[t.turn] || t.turn}${t.turn === 'spitz' ? 'r' : "'s"} turn` : 'Unassigned'
   // background refresh: leave the drawer alone if nothing changed; if something did, keep where you were reading and typing
-  const sig = [JSON.stringify(rd), JSON.stringify(st), JSON.stringify(val), t.version, t.status, msgs.length, msgs.length && msgs[msgs.length - 1].seq, run && run.status, run && run.step, run && run.heartbeat, events.length, events[0] && events[0].wake_code, assets.length, rs && rs.label].join('|')
+  const sig = [JSON.stringify(rd), JSON.stringify(st), JSON.stringify(val), t.version, t.status, msgs.length, msgs.length && msgs[msgs.length - 1].seq, run && run.status, run && run.step, run && run.heartbeat, events.length, events[0] && events[0].wake_code, assets.length, rs && rs.label, pt && JSON.stringify([pt.runs.map(r => [r.id, r.status, r.heartbeat_at, r.review && r.review.state]), pt.decisions])].join('|')
   if (quiet && d.dataset.sig === sig && d.dataset.task === id) return
   const oldBody = d.querySelector('.dbody'), oldTa = d.querySelector('#body')
   const keep = quiet && oldBody ? { top: oldBody.scrollTop, atTop: oldBody.scrollTop < 30, brief: d.querySelector('details.brief')?.open, job: d.querySelector('details.job')?.open,
@@ -883,7 +903,7 @@ async function renderTask(id, quiet) {
   d.innerHTML = `<div class="dhead"><div class="grow"><h3>${esc(t.title)}</h3>
       <div class="sub">${esc(t.project)} · ${turnTxt} · started by ${esc(WHO[t.created_by] || t.created_by)} ${ago(t.created_at)}</div>
       <div class="row start"><button class="btn dn status-action" id="task-state">${t.status === 'done' ? 'Reopen' : 'Mark done'}</button>${rs && rs.retry ? `<button class="btn gptw" id="retry" data-retry="${rs.retry}">Retry</button>` : gptTurn && !(rs && (rs.live || rs.hold)) ? '<button class="btn gptw" id="run">▶ run ChatGPT now</button>' : ''}<details class="chat-links"><summary>Open in chat</summary><div class="row"><a class="btn gpt" target="_blank" rel="noopener" href="${startUrl('chatgpt', t)}">ChatGPT</a><a class="btn cl" target="_blank" rel="noopener" href="${startUrl('claude', t)}">Claude</a></div></details>${readyHtml}</div>${runTxt ? `<div class="sub" id="rs">${runTxt}</div>` : '<div class="sub" id="rs"></div>'}</div><button class="btn" id="x">Close</button></div>
-    <div class="dbody">${loose.length ? `<div class="picstrip"><div class="h">Pictures on this task</div><div class="thumbs">${loose.map(thumb).join('')}</div></div>` : ''}
+    <div class="dbody">${pt ? (pt.error ? `<p class="err">Playtest runs could not load: ${esc(pt.error)}</p>` : SpitzPlaytest.panel(pt)) : ''}${loose.length ? `<div class="picstrip"><div class="h">Pictures on this task</div><div class="thumbs">${loose.map(thumb).join('')}</div></div>` : ''}
       <details class="brief" ${msgs.length ? '' : 'open'}><summary>Brief<span class="briefpeek">${esc((t.brief || '').replace(/\s+/g, ' ').slice(0, 220))}</span></summary><div class="pre">${linkify(t.brief)}</div>${briefRefs}</details>
       ${timeline || '<p class="sub">No messages yet.</p>'}</div>
     <div class="compose"><textarea id="body" rows="2" aria-label="Task message" placeholder="Write a note or handoff…"></textarea>
@@ -891,6 +911,16 @@ async function renderTask(id, quiet) {
       <button class="btn" id="send-action"></button></div>
       <span class="sub" id="cs" role="status"></span></div>`
   d.querySelector('#x').onclick = closeTask
+  if (pt && !pt.error) SpitzPlaytest.bind(d.querySelector('.pt'), pt, {
+    decide: (fp, decision, reason, runId) => sb.rpc('studio_playtest_decide', { p_game: pt.runs[0].game, p_fingerprint: fp, p_decision: decision, p_reason: reason, p_run_id: runId || null }),
+    cancel: async runId => {
+      const r = await sb.rpc('studio_playtest_cancel', { p_run_id: runId }); if (r.error) return r
+      return sb.rpc('studio_post_message', { p_task_id: t.id, p_request_key: key(), p_kind: 'decision', p_body: `Cancelled the playtest (run ${runId}).`, p_refs: [], p_set_status: 'done', p_expected_version: t.version })
+    },
+    post: (body, toClaude) => sb.rpc('studio_post_message', Object.assign({ p_task_id: t.id, p_request_key: key(), p_kind: 'note', p_body: body, p_refs: [] },
+      toClaude ? { p_set_turn: oid('claude'), p_set_status: t.status === 'done' ? 'open' : null, p_expected_version: t.version } : {})),
+    refresh: async () => { await load(); if (openId === t.id) renderTask(t.id, true) }
+  })
   d.onpointerdown = e => { const j = d.querySelector('details.job[open]'); if (j && !j.contains(e.target)) j.open = false }
   const rt = d.querySelector('#retry'); if (rt) rt.onclick = () => retryRun(rt, d.querySelector('#rs'))
   const rb = d.querySelector('#run')
@@ -955,6 +985,32 @@ async function sendMsg(t, action, ta, cs, btns) {
   }
   cs.innerHTML = '<span class="ok">Saved.</span>'
   ta.blur(); await load()
+}
+
+// Playtest Loop P4: one form, one playtest task on Claude's turn (Claude matches the game name against tools/qa/apps.json)
+function newPlaytest() {
+  const requestKey = key()
+  drawerRequest++
+  openId = null; document.body.classList.add('open')
+  const d = document.getElementById('drawer')
+  d.innerHTML = `<div class="dhead"><div class="grow"><h3>Playtest a game</h3><div class="sub">Claude plays one exact build and reports measurements and opinions apart.</div></div><button class="btn" id="x">Close</button></div>${SpitzPlaytest.newForm()}`
+  d.querySelector('#x').onclick = closeTask
+  const form = d.querySelector('#ptf')
+  form.onsubmit = async e => {
+    e.preventDefault()
+    const button = form.querySelector('button[type=submit]'), ns = form.querySelector('#pts')
+    if (button.disabled) return
+    let args
+    try { args = SpitzPlaytest.newTaskArgs(d.querySelector('#ptg').value, d.querySelector('#ptfo').value, d.querySelector('#ptpr').value) }
+    catch (err) { ns.innerHTML = `<span class="err">${esc(err.message)}</span>`; return }
+    button.disabled = true; ns.textContent = 'Starting...'
+    const { data, error } = await sb.rpc('studio_create_task', Object.assign({ p_request_key: requestKey }, args, { p_turn: oid(args.p_turn) }))
+    button.disabled = false
+    if (!form.isConnected) return
+    const taskId = data?.task?.id
+    if (!taskId) { ns.innerHTML = `<span class="err">${esc(error ? error.message : 'Could not confirm the playtest started. Try again.')}</span>`; return }
+    await load(); if (document.body.classList.contains('open')) renderTask(taskId)
+  }
 }
 
 function newTask(idea = null) {
