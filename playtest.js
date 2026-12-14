@@ -155,14 +155,16 @@
       <p class="ptsub">${same} unchanged.</p></div>`
   }
 
-  /* P5. What "Send fixes" would send now: the same rule as studio_playtest_send_fixes. history = every decision row
-     ({id, fingerprint, decision, run_id}); rounds = this playtest's fix rounds. A fingerprint counts when his NEWEST
-     decision is Fix, made on one of this playtest's runs, after the last round was sent. */
+  /* P5. What "Send fixes" would send now: the same rule as studio_playtest_send_fixes. history = every decision row of
+     the game ({id, fingerprint, decision, run_id}); rounds = this playtest's fix rounds. A fingerprint counts when his
+     NEWEST decision is Fix, made on the newest completed run of this playtest, and that decision row was not sent before. */
   function pendingFixes(runs, history, rounds) {
-    const mine = new Set((runs || []).map(r => r.id)), after = Math.max(0, ...(rounds || []).map(r => Number(r.last_decision_id) || 0))
-    const newest = {}
-    for (const d of history || []) if (d.id != null && (!newest[d.fingerprint] || Number(d.id) > Number(newest[d.fingerprint].id))) newest[d.fingerprint] = d
-    return Object.values(newest).filter(d => d.decision === 'fix' && mine.has(d.run_id) && Number(d.id) > after).map(d => d.fingerprint).sort()
+    const run = (runs || []).filter(r => r.status === 'completed').sort((a, b) => new Date(b.started_at) - new Date(a.started_at) || b.id - a.id)[0]
+    if (!run) return []
+    const sent = new Set((rounds || []).flatMap(r => (r.decision_ids || []).map(Number)))
+    const newest = new Map()
+    for (const d of history || []) if (d.id != null && (!newest.has(d.fingerprint) || Number(d.id) > Number(newest.get(d.fingerprint).id))) newest.set(d.fingerprint, d)
+    return [...newest.values()].filter(d => d.decision === 'fix' && d.run_id === run.id && !sent.has(Number(d.id))).map(d => d.fingerprint).sort()
   }
   const PR_RE = /^https:\/\/github\.com\/spitz-math\/spitz-math\.github\.io\/pull\/[0-9]{1,6}$/
   /* Fix rounds card: what was sent, the draft PR and test copy, and the Send fixes button. Never a deploy button. */

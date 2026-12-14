@@ -829,7 +829,7 @@ async function renderTask(id, quiet) {
     const shots = {}
     pruns.forEach(r => (r.evidence || []).forEach(e => { shots[e.asset_id] = { url: u(e.asset_id), label: e.label || '' } }))
     // P5 fix rounds of this playtest (what was sent, the draft PR, the test copy)
-    const fq = await sb.from('studio_playtest_fix_rounds').select('round,run_id,commit_sha,fingerprints,last_decision_id,branch,pr_url,test_copy,sent_at,pr_at').eq('task_id', id).order('round', { ascending: true })
+    const fq = await sb.from('studio_playtest_fix_rounds').select('round,run_id,commit_sha,fingerprints,decision_ids,branch,pr_url,test_copy,sent_at,pr_at').eq('task_id', id).order('round', { ascending: true })
     if (request !== drawerRequest) return
     const rounds = fq.error ? [] : (fq.data || [])
     pt = { task: t, runs: pruns, decisions, history, rounds, shots, error: pr.error && pr.error.message, evidence: Object.keys(shots) }
