@@ -820,7 +820,7 @@ async function renderTask(id, quiet) {
     const dq = game ? await sb.rpc('studio_playtest_current_decisions', { p_game: game }) : { data: [] }
     const decisions = Object.fromEntries((dq.data || []).map(x => [x.fingerprint, x]))
     // full decision history (owner read): "came back" = his decision as of each run's start, not only the newest one
-    const hq = game ? await sb.from('studio_playtest_decisions').select('fingerprint,decision,decided_at').eq('game', game).order('decided_at', { ascending: true }).limit(1000) : { data: [] }
+    const hq = game ? await sb.from('studio_playtest_decisions').select('id,fingerprint,decision,run_id,decided_at').eq('game', game).order('decided_at', { ascending: true }).limit(1000) : { data: [] }
     const history = hq.error ? null : (hq.data || [])
     const evIds = [...new Set(pruns.flatMap(r => (r.evidence || []).map(e => e.asset_id)))].filter(x => !assets.some(a => a.id === x))
     if (evIds.length) { const q = await sb.from('studio_assets').select('id,task_id,file_name,width,height,size_bytes,note,path,created_at').in('id', evIds); assets = assets.concat(q.data || []) }
@@ -828,7 +828,11 @@ async function renderTask(id, quiet) {
     const u = assets.length ? await signedUrls(assets) : () => null
     const shots = {}
     pruns.forEach(r => (r.evidence || []).forEach(e => { shots[e.asset_id] = { url: u(e.asset_id), label: e.label || '' } }))
-    pt = { task: t, runs: pruns, decisions, history, shots, error: pr.error && pr.error.message, evidence: Object.keys(shots) }
+    // P5 fix rounds of this playtest (what was sent, the draft PR, the test copy)
+    const fq = await sb.from('studio_playtest_fix_rounds').select('round,run_id,commit_sha,fingerprints,decision_ids,branch,pr_url,test_copy,sent_at,pr_at').eq('task_id', id).order('round', { ascending: true })
+    if (request !== drawerRequest) return
+    const rounds = fq.error ? [] : (fq.data || [])
+    pt = { task: t, runs: pruns, decisions, history, rounds, shots, error: pr.error && pr.error.message, evidence: Object.keys(shots) }
   }
   // Phase 2/3: is the task ready to hand on, and where each picture stands (draft / failed / approved / ready)
   let rd = null; const st = {}, val = {}
@@ -897,7 +901,7 @@ async function renderTask(id, quiet) {
   const unavailable = a => a !== 'note' && (blockHand || (a === 'openai_worker' && noWorker))
   const turnTxt = t.status === 'done' ? 'Done' : t.turn ? `${WHO[t.turn] || t.turn}${t.turn === 'spitz' ? 'r' : "'s"} turn` : 'Unassigned'
   // background refresh: leave the drawer alone if nothing changed; if something did, keep where you were reading and typing
-  const sig = [JSON.stringify(rd), JSON.stringify(st), JSON.stringify(val), t.version, t.status, msgs.length, msgs.length && msgs[msgs.length - 1].seq, run && run.status, run && run.step, run && run.heartbeat, events.length, events[0] && events[0].wake_code, assets.length, rs && rs.label, pt && JSON.stringify([pt.runs.map(r => [r.id, r.status, r.heartbeat_at, r.review && r.review.state]), pt.decisions])].join('|')
+  const sig = [JSON.stringify(rd), JSON.stringify(st), JSON.stringify(val), t.version, t.status, msgs.length, msgs.length && msgs[msgs.length - 1].seq, run && run.status, run && run.step, run && run.heartbeat, events.length, events[0] && events[0].wake_code, assets.length, rs && rs.label, pt && JSON.stringify([pt.runs.map(r => [r.id, r.status, r.heartbeat_at, r.review && r.review.state]), pt.decisions, pt.rounds.map(r => [r.round, r.pr_url])])].join('|')
   if (quiet && d.dataset.sig === sig && d.dataset.task === id) return
   const oldBody = d.querySelector('.dbody'), oldTa = d.querySelector('#body')
   const keep = quiet && oldBody ? { top: oldBody.scrollTop, atTop: oldBody.scrollTop < 30, brief: d.querySelector('details.brief')?.open, job: d.querySelector('details.job')?.open,
@@ -922,6 +926,7 @@ async function renderTask(id, quiet) {
     },
     post: (body, toClaude) => sb.rpc('studio_post_message', Object.assign({ p_task_id: t.id, p_request_key: key(), p_kind: 'note', p_body: body, p_refs: [] },
       toClaude ? { p_set_turn: oid('claude'), p_set_status: t.status === 'done' ? 'open' : null, p_expected_version: t.version } : {})),
+    sendFixes: () => sb.rpc('studio_playtest_send_fixes', { p_task_id: t.id }),
     refresh: async () => { await load(); if (openId === t.id) renderTask(t.id, true) }
   })
   d.onpointerdown = e => { const j = d.querySelector('details.job[open]'); if (j && !j.contains(e.target)) j.open = false }

@@ -53,6 +53,11 @@ F = P.findingsOf(base, { 't:end': H[1] }, H)
 ok('came back uses his decision as of the run start: a later Discuss does not erase it', F.measured[0].fp === 't:end' && F.measured[0].cameBack && F.measured[0].decision === 'discuss', F.measured)
 F = P.findingsOf(base, { 't:end': { decision: 'fix', decided_at: T2 } }, [{ fingerprint: 't:end', decision: 'fix', decided_at: T2 }])
 ok('with history, a Fix tapped on this run is still not came back', !F.measured.find(f => f.fp === 't:end').cameBack)
+const HX = [{ id: 1, fingerprint: 't:king', decision: 'fix', run_id: 1 }, { id: 2, fingerprint: 't:end', decision: 'fix', run_id: 1 }, { id: 3, fingerprint: 't:end', decision: 'ignore', run_id: 1 }, { id: 4, fingerprint: 'r:x', decision: 'fix', run_id: 99 }, { id: 5, fingerprint: 'constructor', decision: 'fix', run_id: 1 }]
+ok('send fixes: his newest Fix taps on this run only (not a later Ignore, not another playtest); any name works', P.pendingFixes([base], HX, []).join() === 'constructor,t:king', P.pendingFixes([base], HX, []))
+ok('send fixes: Fix rows already sent in a round are not sent again', P.pendingFixes([base], HX, [{ round: 1, decision_ids: [1, 5] }]).length === 0)
+ok('send fixes: a new Fix tap counts again', P.pendingFixes([base], HX.concat([{ id: 6, fingerprint: 't:king', decision: 'fix', run_id: 1 }]), [{ round: 1, decision_ids: [1, 5] }]).join() === 't:king')
+ok('send fixes: a Fix tapped on an older run is not sent with the newer run', P.pendingFixes([{ ...base, id: 2, started_at: T2 }, base], HX, []).length === 0)
 const args = P.newTaskArgs(' Burger Blaster ', 'the King fight feels unfair', '')
 ok('new playtest: playtest job on Claude\'s turn in spitz-arcade', args.p_job_type === 'playtest' && args.p_turn === 'claude' && args.p_project === 'spitz-arcade' && args.p_title === 'Playtest: Burger Blaster', args)
 ok('new playtest: focus and live build in the brief', /Kody's focus: the King fight/.test(args.p_brief) && /origin\/main/.test(args.p_brief))
@@ -62,14 +67,16 @@ const html = P.panel({ task: { turn: 'spitz' }, runs: [{ ...base, checks: [{ id:
 ok('panel escapes check ids and details', !/<img src=x/.test(html) && /&lt;img/.test(html))
 
 // ---------- part 2: the drawer in a browser ----------
-const FAKE = (runs, decisions) => `
+const FAKE = (runs, decisions, extra = {}) => `
 window.__calls = []
 const now = new Date().toISOString()
 const rows = {
   studio_tasks: [{ id: 'pt', project: 'spitz-arcade', title: 'Playtest: Burger Blaster', brief: 'Playtest Burger Blaster.', status: 'open', turn: 'spitz', created_by: 'spitz', refs: [], version: 4, updated_at: now, created_at: now, job_type: 'playtest' }],
   studio_messages: [], studio_assets: [{ id: 's1', task_id: 'pt', file_name: 'start.png', width: 960, height: 540, size_bytes: 10, path: 'x/s1.png', created_at: now }],
-  studio_worker_runs: [], studio_playtest_runs: ${JSON.stringify(runs)}
+  studio_worker_runs: [], studio_playtest_runs: ${JSON.stringify(runs)},
+  studio_playtest_decisions: ${JSON.stringify(extra.history || [])}, studio_playtest_fix_rounds: ${JSON.stringify(extra.rounds || [])}
 }
+rows.studio_tasks[0].turn = ${JSON.stringify(extra.turn || 'spitz')}
 const q = t => { const b = { select: () => b, order: () => b, limit: () => b, eq: () => b, in: () => b, gt: () => b, is: () => b, range: () => b, maybeSingle: () => b,
   then: (res) => res({ data: JSON.parse(JSON.stringify(rows[t] || [])), error: null }) }; return b }
 window.supabase = { createClient: () => ({
@@ -86,16 +93,17 @@ window.supabase = { createClient: () => ({
     if (fn === 'studio_playtest_decide') { if (window.__decideDelay) await new Promise(r => setTimeout(r, window.__decideDelay)); return { data: { decision_id: 1 }, error: null } }
     if (fn === 'studio_playtest_cancel') return { data: { outcome: 'did_not_run' }, error: null }
     if (fn === 'studio_post_message') { if (window.__failPost > 0) { window.__failPost--; return { data: null, error: { message: 'network down' } } } return { data: { ok: true }, error: null } }
+    if (fn === 'studio_playtest_send_fixes') return { data: { round: 1 }, error: null }
     if (fn === 'studio_create_task') return { data: { task: { id: 'pt' } }, error: null }
     return { data: null, error: null }
   } }) }
 `
-async function drawer(runs, decisions = []) {
+async function drawer(runs, decisions = [], extra = {}) {
   const { chromium } = require('playwright')
   const browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 1366, height: 900 } })
   const errors = []; page.on('pageerror', e => errors.push(e.message))
-  await page.route('**/supabase.js', r => r.fulfill({ contentType: 'application/javascript', body: FAKE(runs, decisions) }))
+  await page.route('**/supabase.js', r => r.fulfill({ contentType: 'application/javascript', body: FAKE(runs, decisions, extra) }))
   await page.addInitScript(() => { try { localStorage.setItem('studio_view2', 'board') } catch (e) {} })
   await page.goto('file://' + path.resolve(__dirname, '../index.html'))
   await page.waitForSelector('.col')
@@ -183,6 +191,27 @@ async function drawer(runs, decisions = []) {
   D = await drawer([retest, base])
   const cmp = await D.page.$eval('#drawer .ptcard.cmp', el => [...el.querySelectorAll('.ptc')].map(li => li.className.replace('ptc ', '') + ':' + li.querySelector('code').textContent))
   ok('compare card: regression first, then fixed', cmp[0] === 'regression:t:baseline' && cmp[1] === 'fixed:t:king', cmp)
+  await D.browser.close()
+
+  // P5: Send fixes, then the draft PR line
+  D = await drawer([base], [{ fingerprint: 't:king', decision: 'fix', decided_at: T2 }], { history: [{ id: 7, fingerprint: 't:king', decision: 'fix', run_id: 1, decided_at: T2 }] })
+  const fx = await D.page.$eval('#drawer .ptcard.fixes', el => el.textContent)
+  ok('Send fixes shows how many and which', /Send fixes \(1\)/.test(fx) && /Round 1 of 2: t:king/.test(fx), fx)
+  await D.page.click('[data-pt="sendfixes"]'); await D.page.waitForTimeout(150)
+  c = await D.calls()
+  ok('Send fixes calls the Kody-only send (one call, the task id)', c.filter(x => x.fn === 'studio_playtest_send_fixes').length === 1 && c.find(x => x.fn === 'studio_playtest_send_fixes').args.p_task_id === 'pt', c)
+  await D.browser.close()
+  D = await drawer([base], [], { turn: 'claude', history: [{ id: 7, fingerprint: 't:king', decision: 'fix', run_id: 1 }, { id: 8, fingerprint: 't:end', decision: 'fix', run_id: 1 }],
+    rounds: [{ round: 1, run_id: 1, commit_sha: base.commit_sha, fingerprints: ['t:king'], decision_ids: [7], branch: 'claude/playtest-pt', pr_url: 'https://github.com/spitz-math/spitz-math.github.io/pull/500', test_copy: 'downloads/burger_blaster/bb_v43_mult.html' }] })
+  const fx2 = await D.page.$eval('#drawer .ptcard.fixes', el => ({ t: el.textContent, href: el.querySelector('a') && el.querySelector('a').href, btn: !!el.querySelector('[data-pt="sendfixes"]') }))
+  ok('after a round: the draft PR, the test copy and "Say push it to deploy"', /Draft PR 500/.test(fx2.t) && /bb_v43_mult/.test(fx2.t) && /Say push it to deploy/.test(fx2.t) && fx2.href === 'https://github.com/spitz-math/spitz-math.github.io/pull/500', fx2)
+  ok('no Send fixes while Claude holds the playtest', !fx2.btn && /Send fixes once Claude hands/.test(fx2.t), fx2.t)
+  if (process.env.SHOT2) { for (const w of [1366, 390]) { await D.page.setViewportSize({ width: w, height: 900 }); await D.page.waitForTimeout(100); await (await D.page.$('#drawer .ptcard.fixes')).screenshot({ path: process.env.SHOT2 + '_' + w + '.png' }) } }
+  ok('no deploy button anywhere', !(await D.page.$('#drawer .pt button[data-pt*="deploy"], #drawer .pt button[data-pt*="merge"]')))
+  await D.browser.close()
+  D = await drawer([base], [], { rounds: [{ round: 1, fingerprints: ['a:b'], decision_ids: [1], pr_url: 'javascript:alert(1)' }, { round: 2, fingerprints: ['<img src=x>'], decision_ids: [2], pr_url: null }] })
+  const fx3 = await D.page.$eval('#drawer .ptcard.fixes', el => ({ h: el.innerHTML, a: el.querySelectorAll('a').length }))
+  ok('two rounds used: no more Send fixes; odd links and names are not trusted', /Two fix rounds used/.test(fx3.h) && fx3.a === 0 && !/<img src=x>/.test(fx3.h), fx3)
   await D.browser.close()
 
   // Playtest a game

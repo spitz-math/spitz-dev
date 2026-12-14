@@ -155,6 +155,35 @@
       <p class="ptsub">${same} unchanged.</p></div>`
   }
 
+  /* P5. What "Send fixes" would send now: the same rule as studio_playtest_send_fixes. history = every decision row of
+     the game ({id, fingerprint, decision, run_id}); rounds = this playtest's fix rounds. A fingerprint counts when his
+     NEWEST decision is Fix, made on the newest completed run of this playtest, and that decision row was not sent before. */
+  function pendingFixes(runs, history, rounds) {
+    const run = (runs || []).filter(r => r.status === 'completed').sort((a, b) => new Date(b.started_at) - new Date(a.started_at) || b.id - a.id)[0]
+    if (!run) return []
+    const sent = new Set((rounds || []).flatMap(r => (r.decision_ids || []).map(Number)))
+    const newest = new Map()
+    for (const d of history || []) if (d.id != null && (!newest.has(d.fingerprint) || Number(d.id) > Number(newest.get(d.fingerprint).id))) newest.set(d.fingerprint, d)
+    return [...newest.values()].filter(d => d.decision === 'fix' && d.run_id === run.id && !sent.has(Number(d.id))).map(d => d.fingerprint).sort()
+  }
+  const PR_RE = /^https:\/\/github\.com\/spitz-math\/spitz-math\.github\.io\/pull\/[0-9]{1,6}$/
+  /* Fix rounds card: what was sent, the draft PR and test copy, and the Send fixes button. Never a deploy button. */
+  function fixesCard(ctx) {
+    const rounds = ctx.rounds || [], runs = ctx.runs || [], task = ctx.task || {}
+    if (!runs.some(r => r.status === 'completed')) return ''
+    const pend = ctx.history ? pendingFixes(runs, ctx.history, rounds) : []
+    const claude = task.turn === 'claude' || task.turn === 'claude_thread'
+    const pr = [...rounds].reverse().find(r => r.pr_url && PR_RE.test(r.pr_url))
+    const lines = rounds.map(r => `<li>Round ${r.round}: ${r.fingerprints.map(f => `<code>${esc(f)}</code>`).join(' ')}${r.pr_url ? '' : claude ? ' <span class="ptsub">(Claude is fixing)</span>' : ''}</li>`).join('')
+    let act = ''
+    if (rounds.length >= 2) act = '<p class="ptsub">Two fix rounds used. A new playtest starts fresh.</p>'
+    else if (claude && pend.length) act = `<p class="ptsub">${pend.length} Fix waiting. Send fixes once Claude hands the playtest back.</p>`
+    else if (pend.length) act = `<div class="row"><button class="ptb fix on" data-pt="sendfixes">Send fixes (${pend.length})</button><span class="ptsub">Round ${rounds.length + 1} of 2: ${pend.map(esc).join(', ')}</span></div>`
+    if (!rounds.length && !act) return ''
+    const deploy = pr ? `<p class="ptdeploy"><a href="${esc(pr.pr_url)}" target="_blank" rel="noopener">Draft PR ${esc(pr.pr_url.split('/').pop())}</a>${pr.test_copy ? ` · test copy <code>${esc(pr.test_copy)}</code>` : ''} · <b>Say push it to deploy</b></p>` : ''
+    return `<div class="ptcard fixes"><b>Fixes</b>${lines ? `<ul class="ptl">${lines}</ul>` : ''}${deploy}${act}</div>`
+  }
+
   /* ctx = {task, runs (newest first), decisions {fp: {decision, reason}}, shots {asset_id: {url, label}}} */
   function panel(ctx) {
     const runs = ctx.runs || [], latest = runs[0]
@@ -166,6 +195,7 @@
     if (show) {
       const prev = done.find(r => r !== show && new Date(r.started_at) < new Date(show.started_at))
       if (show.kind === 'retest' && prev) html += compareCard(prev, show)
+      html += fixesCard(ctx)
       html += resultsCard(show, ctx.decisions || {}, ctx.shots || {}, ctx.history || null)
     }
     const older = runs.filter(r => r !== latest && r !== show)
@@ -173,7 +203,7 @@
     return `<section class="pt" aria-label="Playtest">${html}</section>`
   }
 
-  /* api = {decide(fp, decision, reason, runId), cancel(runId), post(body, toClaude), refresh()} -> each returns {error?} */
+  /* api = {decide(fp, decision, reason, runId), cancel(runId), post(body, toClaude), sendFixes(), refresh()} -> each returns {error?} */
   function bind(el, ctx, api) {
     const run = (ctx.runs || []).find(r => r.status === 'completed') || null
     const say = (box, msg, bad) => { box.hidden = false; box.innerHTML = `<span class="${bad ? 'err' : 'ok'}">${esc(msg)}</span>` }
@@ -182,6 +212,12 @@
       if (act === 'cancel') {
         b.disabled = true
         const r = await api.cancel(Number(b.dataset.run))
+        if (r && r.error) { b.disabled = false; b.insertAdjacentHTML('afterend', `<span class="err"> ${esc(r.error.message || r.error)}</span>`); return }
+        return api.refresh()
+      }
+      if (act === 'sendfixes') {
+        b.disabled = true
+        const r = await api.sendFixes()
         if (r && r.error) { b.disabled = false; b.insertAdjacentHTML('afterend', `<span class="err"> ${esc(r.error.message || r.error)}</span>`); return }
         return api.refresh()
       }
@@ -251,7 +287,7 @@
       <div class="row"><button class="btn primary" type="submit">Start playtest</button><span id="pts" role="status"></span></div></form>`
   }
 
-  const api = { outcomeOf, counts, headline, findingsOf, compare, panel, bind, newTaskArgs, newForm }
+  const api = { outcomeOf, counts, headline, findingsOf, compare, pendingFixes, panel, bind, newTaskArgs, newForm }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.SpitzPlaytest = api
 })(typeof window !== 'undefined' ? window : globalThis)

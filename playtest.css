@@ -45,3 +45,7 @@
 .ptc{font-size:13px}
 .ptc.regression{color:var(--bad)}
 .ptc.fixed{color:var(--good)}
+/* P5 fix rounds */
+.ptcard.fixes{border-left-color:#FC7301}
+.ptdeploy{margin:.4rem 0;font-size:.95rem}
+.ptdeploy a{color:#FF892E}
