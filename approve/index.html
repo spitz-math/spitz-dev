@@ -364,12 +364,21 @@ async function queue() {
   const anims = await sb.from('studio_anim_projects').select('id,asset_id,character,name,head_rev,review_by,review_at').eq('status', 'in_review').order('review_at', { ascending: false }).limit(20).then(r => r.error ? [] : r.data || [], () => [])
   if (held.error) { held = await heldQ().limit(60); old = { data: [] } } // before the old-drafts migration: no legacy_status column yet
   if (held.error) throw held.error
-  const list = held.data || [], olds = (old && old.data) || []
+  // playtest screenshots are evidence, not art (Playtest Loop P6): they stay held but never ask for a decision here
+  const isUuid = v => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v || '')
+  const tids = [...new Set((held.data || []).map(x => x.task_id).filter(isUuid))]
+  const evid = new Set()
+  if (tids.length) {
+    const t = await sb.from('studio_tasks').select('id,title,job_type').in('id', tids)
+    ;(t.data || []).forEach(k => { if (k.job_type === 'playtest' || /^Playtest review: /.test(k.title || '')) evid.add(k.id) })
+  }
+  const list = (held.data || []).filter(x => !evid.has(x.task_id)), olds = (old && old.data) || []
+  const hidden = (held.data || []).length - list.length
   const urls = {}
   if (list.length) { const s = await sb.storage.from(STUDIO.bucket).createSignedUrls(list.map(x => x.path), 600); (s.data || []).forEach((u, i) => { urls[list[i].id] = u.signedUrl }) }
   app.innerHTML = `<p class="sub"><a href="../animation/">Animation Studio</a> · try a sprite sheet from your device. To edit a Sprite Drop file, open it below and tap Open Animation Studio.</p>
     <h1>${list.length ? `${list.length} picture${list.length > 1 ? 's' : ''} waiting for you` : 'Nothing waiting for you'}</h1>
-    <p class="sub">Nothing here can be used until you decide. Tap one to see the exact file.</p>
+    <p class="sub">Nothing here can be used until you decide. Tap one to see the exact file.${hidden ? ` ${hidden} playtest screenshot${hidden > 1 ? 's are' : ' is'} not listed: they are test evidence, not art, and need no decision.` : ''}</p>
     ${list.map(x => `<a class="q" href="?id=${x.id}">${urls[x.id] ? `<img src="${urls[x.id]}" alt="">` : ''}<div><div>${esc(x.original_name || x.file_name)}</div><div class="sub">${x.width}x${x.height} · by ${esc(WHO[x.made_by] || x.made_by || 'unknown')} · ${ago(x.created_at)}</div></div></a>`).join('')}
     ${anims.length ? `<h2>ANIMATIONS WAITING FOR YOU</h2>${anims.map(x => `<a class="q" href="?id=${x.asset_id}&studio=1&project=${x.id}"><div><div>${esc(x.character)} · ${esc(x.name)}</div><div class="sub">version ${x.head_rev} · sent by ${esc(WHO[x.review_by] || x.review_by || 'unknown')}${x.review_at ? ' · ' + ago(x.review_at) : ''}</div></div></a>`).join('')}` : ''}
     ${olds.length ? `<details class="old"><summary><h2 style="display:inline">OLDER PICTURES (${olds.length})</h2></summary>
