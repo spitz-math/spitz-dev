@@ -1,0 +1,47 @@
+/* Playtest Loop P4: the playtest cards in the task drawer (playtest.js). Same tokens as the rest of spitz.dev. */
+.nowtools .make.sec{background:var(--panel2);border-color:#55515a;color:var(--ink)}
+.nowtools .make.sec:hover{background:var(--panel);border-color:var(--orange);color:var(--orange2)}
+.pt{display:grid;gap:12px;margin:0 0 14px}
+.ptcard{border:1px solid var(--line);border-left:3px solid var(--orange);border-radius:8px;background:var(--panel2);padding:12px 14px}
+.ptcard p{margin:4px 0}
+.ptcard h4{margin:14px 0 6px;font-size:14px}
+.ptcard.bad,.ptcard.res.did_not_run{border-left-color:var(--bad)}
+.ptcard.bad b{color:var(--bad)}
+.ptcard.res.failures .pthead{color:var(--bad)}
+.ptcard.res.incomplete .pthead{color:var(--warn)}
+.ptcard.res.no_failures .pthead{color:var(--good)}
+.ptcard.cmp{border-left-color:#8fb2ff}
+.pthead{font-size:15px}
+.ptsub{color:var(--muted);font-size:13px}
+.ptwarn{color:var(--warn)}
+.pt code{font-size:12.5px;overflow-wrap:anywhere}
+.ptl{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.ptf{border:1px solid var(--line);border-radius:6px;padding:9px 10px;background:var(--panel)}
+.ptfh{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ptd{margin:6px 0;overflow-wrap:anywhere}
+.ptst,.ptbadge{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.ptst.fail,.ptst.errored,.ptst.sev-high,.ptbadge.bad{color:var(--bad);border-color:var(--bad)}
+.ptst.flaky,.ptst.sev-medium{color:var(--warn);border-color:var(--warn)}
+.ptst.sev-low{color:#c9c9d6}
+.ptbadge.good{color:var(--good);border-color:var(--good)}
+.ptconf{font-size:12px;color:var(--muted)}
+.ptacts{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ptb{background:transparent;border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;color:var(--ink);font:inherit;font-size:13px;min-height:32px}
+.ptb:hover{border-color:var(--orange);color:var(--orange2)}
+.ptb.on{border-color:var(--orange);color:var(--orange);font-weight:700}
+.ptb:disabled{opacity:.55;cursor:default}
+.ptbox{margin-top:8px;display:grid;gap:6px}
+.ptlab{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.ptin{background:var(--bg);border:1px solid var(--line);border-radius:6px;color:var(--ink);font:inherit;padding:7px 9px}
+.ptin[aria-invalid=true]{border-color:var(--bad)}
+.ptev{font-size:13px}
+.ptstrip{display:flex;gap:8px;overflow-x:auto;margin:8px 0;padding-bottom:4px}
+.ptshot{flex:0 0 auto;width:168px;display:grid;gap:3px;font-size:12px;color:var(--muted);text-decoration:none}
+.ptshot img{width:168px;height:95px;object-fit:cover;border:1px solid var(--line);border-radius:5px;background:#000}
+.ptfold{margin-top:8px}
+.ptfold summary{cursor:pointer;color:var(--muted);font-size:13px}
+.ptfold ul{margin:6px 0 0;padding-left:18px;font-size:13px}
+.ptfold .ptl{padding-left:0}
+.ptc{font-size:13px}
+.ptc.regression{color:var(--bad)}
+.ptc.fixed{color:var(--good)}
