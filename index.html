@@ -648,8 +648,18 @@ async function renderNow(vis) {
   if (seq !== nowSeq || view !== 'now') return
   const labels = new Map(tasks.map(t => [t.id, t]))
   const held = heldResult.data || []
+  // playtest screenshots are evidence, not art (Playtest Loop P6): never ask for a decision on Now either
+  const evidTask = t => t && (t.job_type === 'playtest' || /^Playtest review: /.test(t.title || ''))
+  const unknown = [...new Set(held.map(x => x.task_id).filter(id => id && !labels.has(id) && /^[0-9a-f-]{36}$/.test(id)))]
+  const evid = new Set(tasks.filter(evidTask).map(t => t.id))
+  if (unknown.length) {
+    const r = await sb.from('studio_tasks').select('id,title,job_type').in('id', unknown)
+    ;(r.data || []).forEach(t => { if (evidTask(t)) evid.add(t.id) })
+    if (seq !== nowSeq || view !== 'now') return
+  }
   const groups = new Map()
   for (const asset of held) {
+    if (evid.has(asset.task_id)) continue
     const task = labels.get(asset.task_id)
     if (project !== 'all' && task?.project !== project) continue
     const groupId = asset.task_id || asset.id
