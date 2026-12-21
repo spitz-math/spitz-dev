@@ -605,6 +605,47 @@ function nowState(t, msgs, x) {
   return st
 }
 
+// Newest first. Only activity after a return can extend the idle window.
+function studioReturn(t, rows, now = Date.now()) {
+  if (!t?.id || t.project !== 'spitz-studio' || t.status !== 'open' || t.turn !== 'chatgpt_chat') return null
+  if (!Number.isSafeInteger(t.version) || t.version < 3 || !Array.isArray(rows) || !Number.isFinite(now)) return null
+  let seq = t.version - 1, report, activity, next = now + 30000
+  const age = at => {
+    const min = Math.floor(Math.max(0, now - at) / 60000)
+    if (!min) return 'just now'
+    if (min < 60) return min + ' min ago'
+    if (min < 1440) return Math.floor(min / 60) + ' hr ago'
+    return Math.floor(min / 1440) + ' d ago'
+  }
+  for (const m of rows) {
+    if (!m || m.task_id !== t.id || m.seq !== seq-- || m.set_status !== null) return null
+    const at = typeof m.created_at === 'string' ? Date.parse(m.created_at) : NaN
+    if (!Number.isFinite(at) || at > next) return null
+    next = at
+    if (m.kind === 'note') {
+      if (m.author === 'claude_thread' && m.set_turn === null) continue
+      if (report || m.author !== 'chatgpt_chat' || (m.set_turn !== null && m.set_turn !== 'chatgpt_chat')) return null
+      if (typeof m.body !== 'string' || !m.body.trim()) return null
+      activity ||= { seq:m.seq, at }
+      continue
+    }
+    if (!report) {
+      if (m.author !== 'claude_thread' || m.set_turn !== 'chatgpt_chat' ||
+          !['review','report'].includes(m.kind) || typeof m.body !== 'string' || !m.body.trim()) return null
+      report = { seq:m.seq, at, type:m.kind === 'review' ? 'Review' : 'Report' }
+      continue
+    }
+    if (m.seq < 1 || m.author !== 'chatgpt_chat' || m.kind !== 'question' || m.set_turn !== 'claude_thread') return null
+    const overdue = now - (activity || report).at >= 1800000
+    let reason = report.type + ' #' + report.seq + ' returned for #' + m.seq + ' · ' + age(report.at)
+    if (activity) reason += ' · ChatGPT posted a note at #' + activity.seq + ' ' + age(activity.at)
+    reason += ' · Pickup unconfirmed'
+    if (overdue) reason += ' · No new chat activity for 30+ min. Open the chat to follow up.'
+    return { reason, overdue }
+  }
+  return null
+}
+
 let nowSeq = 0
 async function renderNow(vis) {
   const b = document.getElementById('board'), seq = ++nowSeq
@@ -687,7 +728,7 @@ async function renderNow(vis) {
     })
   }
   const urgent = [], ordinary = []
-  const work = []
+  const work = [], returns = []
   nowLive = false
   for (const t of active) {
     const tm = msgs.filter(m => m.task_id === t.id)
@@ -695,6 +736,7 @@ async function renderNow(vis) {
     if (state.live) nowLive = true
     const item = { title:t.title, project:t.project, id:t.id, reason:tm[0]?.kind === 'question' ? tm[0].body.split('\n')[0].slice(0,180) : state.detail || state.label, action:'Open task' }
     if (t.status === 'blocked' || state.cls === 'bad') {
+      if (t.project === 'spitz-studio' && t.turn === 'chatgpt_chat') item.chat = { action:'Open in ChatGPT', href:startUrl('chatgpt', t) }
       urgent.push({ ...item, action:state.retry ? 'Review stopped run' : 'Resolve task' })
     } else if (!t.turn) {
       urgent.push({ ...item, reason:'No owner, so nobody will start it.', action:'Pick who does it' })
@@ -702,7 +744,14 @@ async function renderNow(vis) {
       const list = tm[0]?.kind === 'question' ? urgent : ordinary
       list.push({ ...item, action:state.pr ? 'Review PR' : tm[0]?.kind === 'question' ? 'Answer question' : 'Review task', href:state.pr })
     } else if (t.turn === 'chatgpt_chat') {
-      ordinary.push({ ...item, reason:'Your chat is waiting for you to start it.', action:'Open in ChatGPT', href:startUrl('chatgpt', t) })
+      const chat = { action:'Open in ChatGPT', href:startUrl('chatgpt', t) }
+      const pair = !m.error && studioReturn(t, tm)
+      if (pair && !pair.overdue && !groups.has(t.id) && !heldResult.error) {
+        returns.push({ ...item, reason:pair.reason, action:'View handoff', second:chat })
+      } else {
+        const fallback = t.project === 'spitz-studio' ? 'Open the chat to check the assignment.' : 'Your chat is waiting for you to start it.'
+        ordinary.push({ ...item, ...chat, reason:pair ? pair.reason : fallback })
+      }
     } else {
       work.push({t, state})
     }
@@ -727,8 +776,8 @@ async function renderNow(vis) {
       return `<${tag} class="${c}" ${attrs}>${esc(a.action)}</${tag}>`
     }
     // The row's title opens the task (messages, pictures, brief); the buttons on the right are only the next step
-    const extra = [d.second].filter(Boolean)
-    const acts = extra.length ? `<div class="entryacts">${btn(d, cls)}${extra.map(a => btn(a, 'decision secondary')).join('')}</div>` : btn(d, cls)
+    const extra = [d.second, d.chat].filter(Boolean)
+    const acts = extra.length ? `<div class="entryacts"${d.chat ? ' style="flex-wrap:wrap"' : ''}>${btn(d, cls)}${extra.map(a => btn(a, 'decision secondary')).join('')}</div>` : btn(d, cls)
     const title = d.id ? `<button class="entrytitle" data-open="${esc(d.id)}" title="Open this task">${esc(d.title)}<span class="chev" aria-hidden="true">›</span></button>` : esc(d.title)
     return `<article class="entry"><div class="entrybody"><div><span class="projecttag">${esc(d.project)}</span><h3>${title}</h3><p class="reason">${esc(d.reason)}</p>${d.thumbs?.length ? `<div class="entrythumbs">${d.thumbs.map(src => `<img class="entrythumb" src="${esc(src)}" alt="">`).join('')}</div>` : ''}</div></div>${acts}</article>`
   }
@@ -738,6 +787,7 @@ async function renderNow(vis) {
   const date = new Date().toLocaleDateString(undefined,{weekday:'short', month:'short', day:'numeric'})
   const html = `<section>${cap('Needs you',decisions.length,date)}<div class="inbox">${decisions.map(entry).join('') || '<p class="quiet">No tasks need your attention in this view.</p>'}
     ${heldResult.error ? '<p class="quiet">Art queue unavailable here. <a href="approve/">Open art review</a></p>' : ''}</div></section>
+    ${returns.length ? `<section class="chatreturns" style="margin-top:24px">${cap('Chat handoffs',returns.length)}<div class="sheet">${returns.map(entry).join('')}</div></section>` : ''}
     <div class="sectiongrid"><section>${cap('In progress',work.length)}<div class="sheet">${work.map(progress).join('') || '<p class="quiet">No other work in progress.</p>'}</div></section>
     <section>${cap('Recently finished',done.length)}<div class="sheet">${done.map(finished).join('') || '<p class="quiet">No finished tasks in this view.</p>'}</div><a class="lnk archive" href="#history">All finished tasks</a></section></div>
     ${health && (health.phones === 0 || health.jobs?.some(j => j.ok === false) || (health.last_push && health.last_push.code !== 200)) ? '<p class="health bad">Phone alerts or background checks need attention. See Account below.</p>' : ''}`
