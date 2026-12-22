@@ -50,3 +50,33 @@ dialog{border:1px solid #65516a;background:#191629;color:#fff0da;border-radius:2
 .recent .entry{margin:0;background:#ffffff78!important}
 
 .entry, #paper, #table {overflow-wrap:anywhere}
+.catch-link{clear:both;margin:15px 0 12px}
+#paper .catch-link button{background:#184742;color:#ffefcf;border-color:#184742}
+#paper .catch-link button:hover{background:#225c56}
+.catch-link small{opacity:1;color:#bceadd}
+.period{display:flex;gap:5px;margin:4px 0 9px}
+[name="digestProject"]{margin-bottom:10px}
+.period button{flex:1;padding:7px 3px;font-size:13px}
+#paper .period button[aria-pressed=true]{background:#184742;color:#fff5df;border-color:#184742}
+.report{border-top:1px dashed #a378588c;padding-top:14px;margin:16px 0}
+.report h3{font-size:16px;line-height:1.35}
+.report .list{margin-top:9px}
+#paper .digest{background:#ffffff5c;padding:10px 12px;gap:8px}
+#paper .digest:hover{background:#ffce97}
+.digest small:first-child{margin:0 0 4px;font-size:12px}
+.digest .owner{display:block;color:#1d5854;font-size:13px;margin-top:5px}
+.timeline .post{padding:7px 14px;border-left:2px solid #65516a;font-size:14px}
+.timeline .post[aria-current]{border-color:var(--honey);background:#3a2a2a;border-radius:5px;outline:2px solid var(--honey)}
+.timeline .entry{border:1px solid #476f6b;background:#214440;color:#e6fff6}
+.timeline .entry:hover{background:#305e58}
+#results{margin-top:14px}
+#vaultStatus,#vault small{color:#a8e4d7;font-size:13px}
+#vaultRows button[data-v]{text-align:left;display:grid;gap:4px;justify-content:stretch;width:100%;min-width:0;margin:6px 0;padding:12px 14px;border:1px solid #54496b;border-radius:13px;background:#252039;overflow-wrap:anywhere}
+#vaultRows button[data-v]:hover{background:#313355;border-color:var(--mint)}
+#vaultCenter{margin:14px 0 0;border-radius:15px;border:1px solid var(--honey);padding:16px;background:#322335}
+#vaultCenter code{display:block;font:12px/1.5 Mono,monospace;margin-bottom:10px}
+#vaultCenter h3{margin:6px 0 12px}
+#vault .branches{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(166px,100%),1fr));gap:0 10px;align-items:start}
+#vaultRows .branches button[data-v]{margin:0;position:relative;margin-top:17px}
+#vault .branches button:before{content:"";position:absolute;top:-18px;left:50%;height:17px;border-left:1px solid #a8e4d7}
+#vault details{margin-top:18px}#vault summary{cursor:pointer;color:var(--honey)}

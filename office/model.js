@@ -58,6 +58,58 @@ function board(rows){
    return {id:t.id,title:(typeof t.title==='string'?t.title.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,150):'')||'Untitled task',project:t.project,status:t.status,turn:t.turn,version:t.version,remote:true}
  })
 }
-g.OneModel={initial,add,promote,remember,decide,fileReview,board,create,base}
+// Use the previous summary only during a read, and only for unchanged rows.
+// Narrow it on *each* update so a vanished then reappearing task starts fresh.
+function digestHistory(previous,before,rows,activity,pending){
+ if(!pending)return activity?.readable?
+  {readable:true,posts:activity.posts,returns:activity.returns,limited:activity.limited}:null
+ if(!previous)return null
+ const versions=new Map(before.map(t=>[t.id,t.version]))
+ const keep=new Set(rows.filter(t=>versions.get(t.id)===t.version).map(t=>t.id))
+ const current=x=>keep.has(x.id)
+ return {...previous,posts:previous.posts.filter(current),returns:previous.returns.filter(current)}
+}
+// The window applies to confirmed activity, never to outstanding work.
+// Do not store a second board or infer a reply from a task's version.
+function catchUp(rows,activity,at,hours,project=''){
+ const index=new Map()
+ for(const task of rows)if(!project||task.project===project){
+  index.set(task.id,{task,last:null,replies:0})
+ }
+ const since=at-hours*3600000
+ const inside=x=>x.at>=since&&x.at<=at&&index.has(x.id)
+ let returns=0,updated=0
+ if(activity?.readable){
+  for(const post of activity.posts){
+   if(!inside(post))continue
+   const item=index.get(post.id)
+   if(!item.last)updated++
+   if(!item.last||item.last.seq<post.seq)item.last=post
+  }
+  for(const receipt of activity.returns)if(inside(receipt)){
+   index.get(receipt.id).replies++
+   returns++
+  }
+ }
+ const groups={attention:[],blocked:[],recent:[]}
+ for(const item of index.values()){
+  const t=item.task
+  if(t.status!=='done'&&(!t.turn||t.turn==='spitz'))groups.attention.push(item)
+  else if(t.status==='blocked')groups.blocked.push(item)
+  else if(item.last)groups.recent.push(item)
+ }
+ for(const list of Object.values(groups))list.sort((a,b)=>(b.last?.at??0)-(a.last?.at??0))
+ return {groups,returns,updated}
+}
+// Treat a numbered reference as a whole sequence. #12 must never find #120.
+function memoryQuery(query){
+ const tokens=query.toLowerCase().trim().split(/\s+/)
+ return (fields,sequences=[],saved=false)=>{
+  const text=fields.join(' ').toLowerCase()
+  const refs=saved?text.match(/#\d+/g)||[]:sequences.map(seq=>'#'+seq)
+  return tokens.every(q=>/^#\d+$/.test(q)?refs.includes(q):text.includes(q))
+ }
+}
+g.OneModel={initial,add,promote,remember,decide,fileReview,board,create,base,catchUp,memoryQuery,digestHistory}
 if(typeof module!=='undefined')module.exports=g.OneModel
 })(globalThis)

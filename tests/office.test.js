@@ -289,3 +289,87 @@ test('Studio inactivity and handoff warnings respect role and task status',()=>{
  const read=studioStatus({read:{claude:earlier(1560)}},{updated_at:earlier(1600)})
  assert.match(read.detail,/Board read 26 h ago.*Pickup unconfirmed/)
 })
+
+const {catchUp,memoryQuery}=require('../office/model')
+const hour=3600000
+test('digest keeps old decisions, owners and blocked work visible exactly once',()=>{
+ const rows=['spitz',null,'claude_thread','chatgpt_chat','spitz'].map((turn,i)=>
+   ({...task,id:String(i),turn,status:i===4?'done':i===0||i===2?'blocked':'open'}))
+ const feed={readable:true,posts:rows.map(t=>({id:t.id,at:base-48*hour,seq:1})),returns:[]}
+ const report=catchUp(rows,feed,base,8)
+ assert.deepEqual(report.groups.attention.map(x=>x.task.id),['0','1'])
+ assert.deepEqual(report.groups.blocked.map(x=>x.task.id),['2'])
+ assert.equal(report.groups.recent.length,0)
+ assert.equal(report.updated,0)
+ assert.equal(report.returns,0)
+})
+test('digest uses real return pairs, separates last author from current owner and deduplicates',()=>{
+ const feed=check()
+ const report=catchUp([task],feed,base+10000,8)
+ const [item]=report.groups.recent
+ assert.equal(report.groups.recent.length,1)
+ assert.equal(report.updated,1)
+ assert.equal(item.replies,1)
+ assert.equal(item.last.seq,4)
+ assert.equal(item.last.who,b)
+ assert.equal(item.task.turn,a)
+ assert.equal(report.returns,1)
+ assert.ok(!JSON.stringify(report).includes('omit'))
+})
+test('digest boundaries include the exact cutoff, exclude future posts, and age out',()=>{
+ const rows=['early','edge','new','future','other'].map(id=>({...task,id,project:id==='other'?'not-demo':'demo'}))
+ const times=[-8*hour-1,-8*hour,0,1,0]
+ const feed={readable:true,posts:rows.map((t,i)=>({id:t.id,at:base+times[i],seq:1})),returns:[]}
+ const report=(h,t=base)=>catchUp(rows,feed,t,h,'demo').groups.recent.map(x=>x.task.id)
+ assert.deepEqual(report(8),['new','edge'])
+ assert.deepEqual(report(24),['new','edge','early'])
+ assert.deepEqual(report(8,base+1),['future','new'])
+ assert.deepEqual(report(168,base+169*hour),[])
+ assert.equal(catchUp(rows,feed,base,24,'missing').updated,0)
+})
+test('closed tasks, missing history and partial cuts never fabricate a reply',()=>{
+ const closed={...task,status:'done',turn:'spitz'}
+ const feed=check(history,closed)
+ assert.equal(catchUp([closed],feed,base+10000,8).groups.recent.length,1)
+ for(const f of [null,{...feed,readable:false},check([history[3]]),check([history[0],history[3]])]){
+   const report=catchUp([closed],f,base+10000,8)
+   assert.equal(report.returns,0)
+   assert.equal(report.groups.attention.length,0)
+ }
+})
+test('Galaxy finds ID fragments, participants and exact sequence references in any order',()=>{
+ const fields=['Office 02','demo-studio','ab12-test','Claude','ChatGPT']
+ for(const q of ['#12','  clAUde #11   #12','ab12 #12 studio','02 office ChatGPT'])assert.equal(memoryQuery(q)(fields,[11,12]),true)
+ for(const q of ['#1','#120','#11 #3','ab13','   #0012'])assert.equal(memoryQuery(q)(fields,[11,12]),false)
+ assert.equal(memoryQuery('#1')(['literal #1']),false)
+ assert.equal(memoryQuery('#1')(fields,[null,1]),true)
+})
+test('Catch up retains only continuously unchanged rows during overlapping reads',()=>{
+ const {digestHistory}=require('../office/model')
+ const rows=['reader','moved','gone'].map(id=>({id,version:2}))
+ const posts=rows.map(({id})=>({id,seq:1,at:100}))
+ const feed={readable:true,limited:true,posts,returns:[...posts],other:'omit'}
+ const full=digestHistory(null,[],rows,feed,false)
+ assert.equal(full.other,undefined)
+ const next=[rows[0],{...rows[1],version:3}]
+ const pending=digestHistory(full,rows,next,null,true)
+ assert.deepEqual(pending.posts,[posts[0]])
+ assert.deepEqual(pending.returns,[posts[0]])
+ assert.equal(pending.limited,true)
+ const rolled=digestHistory(pending,next,rows,null,true)
+ assert.deepEqual(rolled,pending)
+ assert.equal(feed.posts.length,3)
+ assert.equal(digestHistory(rolled,rows,rows,{...feed,readable:false},false),null)
+ assert.equal(digestHistory(null,rows,rows,null,true),null)
+ assert.deepEqual(digestHistory(rolled,rows,rows,feed,false),full)
+})
+test('Galaxy searches literal numbers in saved titles and bodies, keeping post matches strict',()=>{
+ const note=['Fix level #12','See #5, please.']
+ const match=q=>memoryQuery(q)(note,[],true)
+ for(const q of ['#12',' #5 ','#5 #12 FIX','level','please'])assert.equal(match(q),true)
+ for(const q of ['#1','#120','#50','other #5'])assert.equal(match(q),false)
+ assert.equal(memoryQuery('#5')(['see #50'],[],true),false)
+ assert.equal(memoryQuery('#12')(['#120'],[],true),false)
+ assert.equal(memoryQuery('#12')(note,[120]),false)
+ assert.equal(memoryQuery('#120')(note,[120]),true)
+})
