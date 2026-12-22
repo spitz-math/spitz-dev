@@ -19,6 +19,15 @@ const role=x=>(R.allowed(x)?R.destinations[x]:null)||({spitz:'Spitz',claude:'Cla
 const embedded=window.parent!==window && location.protocol==='https:'
 let sceneData={},s,db,user,channel,external=[],source='Private desk',mode='office',section='home',current='spitz-studio',node=11,filter='All',taskId='',idea='',memo,clock=0,hover='',paused=matchMedia('(prefers-reduced-motion: reduce)').matches,play=null,last=0,dirty=true,saving=false,stale=false,timer,ready=false
 let activity=null, pending=false, lastReturn='', seenFeed=false
+let hours=8,focusProject=''
+let digestFeed=null
+// Compare the escaped source, since reading innerHTML normalizes quotes and entities.
+const rendered=new WeakMap()
+function updateHTML(el,html){
+ if(rendered.get(el)===html)return
+ el.innerHTML=html
+ rendered.set(el,html)
+}
 let unavailable=embedded,partial=false,rev=0,loading,boardTime=0,arrivals=[]
 const starFor=id=>s.info[id]?.i??({'spitz-arcade':5,'spitz-studio':6,checkpoint:9,locker:0}[id]??3)
 const labelFor=id=>id==='spitz-arcade'?'Spitz Arcade':id
@@ -38,10 +47,15 @@ const message=t=>{
 }
 function pop(name,html){
  $('toast').hidden=true;$('popTitle').textContent=name;$('content').innerHTML=html+'<p id="formError" role="alert"></p>';if(!$('pop').open)$('pop').showModal()
+ if($('content').querySelector('[data-thread],[data-receipt-status]')){
+  $('pop').scrollTop=0
+  $('pop').querySelector('[data-a="close"]').focus({preventScroll:true})
+ }
 }
 function close(){if($('pop').open)$('pop').close()}
 function explain(){pop('One studio',`<p>Start in the Void. File an idea as a task, choose a destination, then see it at a desk and in Now. Open the Galaxy for its history. A task assigned to Spitz brings the cat to the desk.</p>
-<p>Star Mail pairs recorded transfers and replies on the same task. The crew shows assignments. A read confirms access, and a worker heartbeat confirms recent activity. Chat presence and the ChatGPT automation log are separate.</p>
+<p>Catch up groups recent posts by task. Your current decisions and blockers stay visible even when they are older. Use the project filter to focus on one queue. No read marks are saved.</p>
+<p>Star Mail pairs recorded transfers and replies on the same task. Open a task timeline for the sequence, or search Galaxy for a task ID and a reply like #12. A read confirms access. It does not confirm that a chat started.</p>
 <p>Connections open saved links only. A local reservation lasts until you release it. At 30 minutes it is flagged for inspection. Never assume that a stalled writer stopped.</p>
 <p>Local notes stay in this browser profile. Board activity is read only and expires. Do not enter credentials or student information. A checksum can verify a copy, never the sender or permission to release.</p>${btn('backup','Export private desk')}`)}
 function openDB(){
@@ -67,7 +81,7 @@ async function start(){
  }catch{db=null;$('storage').textContent='Temporary session · Export before closing'}
  if(db&&window.BroadcastChannel){
    channel=new BroadcastChannel('studio-one')
-   channel.onmessage=ev=>{if(ev.data?.key===key()&&ev.data.rev>s.rev){stale=true;close();$('storage').textContent='Changed in another tab. Reload before editing.';document.querySelectorAll('a').forEach(a=>a.removeAttribute('href'));message('Reload to see the other tab’s changes.')}}
+   channel.onmessage=ev=>{if(ev.data?.key===key()&&ev.data.rev>s.rev){stale=true;vault.invalidate();close();$('storage').textContent='Changed in another tab. Reload before editing.';document.querySelectorAll('a').forEach(a=>a.removeAttribute('href'));message('Reload to see the other tab’s changes.')}}
  }
  ready=true;render();requestAnimationFrame(tick)
 }
@@ -106,6 +120,82 @@ function mailRow(r){
  const start=r.source==='brief'?'Brief':'#'+r.ask
  return row('receipt:'+r.id+':'+r.reply,t.title,title(t.project)+' · '+start+' → #'+r.reply+' · '+mailLabel(r)+' · '+elapsed(r.at-r.sent))
 }
+const assignment=t=>t.status==='done'?'Done':(t.status==='blocked'?'Blocked · ':'')+(t.turn?role(t.turn):'Needs an owner')
+const counted=(n,word)=>n+' '+word+(n===1?'':'s')
+const windowName=()=>hours===168?'7 days':hours+' hours'
+function activityLimit(){
+ return pending?'Checking recent posts…':!activity?.readable?'Post history unavailable.':
+  activity.limited||partial?'Only loaded records are shown. Some history may be missing.':''
+}
+function catchButton(){
+ const digest=M.catchUp(external,activity,boardTime,hours)
+ const summary=pending?'Checking recent posts…':!activity?.readable?'Post history unavailable':
+  counted(digest.updated,'task')+' with posts · '+counted(digest.returns,'return')+
+  (partial||activity.limited?' · Partial':'')
+ return '<div class="catch-link">'+row('catch','Catch up · Last '+windowName(),summary)+'</div>'
+}
+function catchPanel(){
+ return '<div class="row"><h2>Catch up</h2>'+btn('office','‹ Office')+'</div>'+
+  '<div class="period" role="group" aria-label="Recent posts">'+[8,24,168].map(h=>
+   '<button data-a="hours:'+h+'" aria-pressed="'+(hours===h)+'">'+(h===168?'7 days':h+' hours')+'</button>').join('')+'</div>'+
+  '<select id="digestMenu" aria-label="Project" name="digestProject"></select>'+
+  '<div id="digestStatus" role="status"></div><div id="digestBody"></div>'+
+  sep+btn('sync','Refresh board','full')+btn('mail','Star Mail','full')+btn('office','Back to Office','full')
+}
+function updateCatch(){
+ const projects=[...new Set(external.map(t=>t.project))].sort((a,b)=>title(a).localeCompare(title(b)))
+ const missing=focusProject&&!projects.includes(focusProject)
+ const options=[['','All projects'],...projects.map(k=>[k,title(k)])]
+ if(missing)options.push([focusProject,'Project unavailable'])
+ updateHTML($('digestMenu'),options.map(([k,l])=>opt(k,l,focusProject)).join(''))
+ const {groups,updated,returns:total}=M.catchUp(external,digestFeed,boardTime,hours,focusProject)
+ const card=({task:t,last,replies})=>{
+  const detail=last?'#'+last.seq+' · '+role(last.who)+' · '+atTime(last.at):''
+  return '<button class="entry digest" data-a="thread:'+e(t.id)+'"><span>'+
+   '<small>'+e(title(t.project))+' · v'+t.version+'</small>'+e(t.title)+
+   '<span class="owner">'+(t.status==='open'&&t.turn?'With ':'')+e(assignment(t))+'</span>'+
+   (detail?'<small>'+e(detail)+(replies?' · '+counted(replies,'return'):'')+'</small>':'')+
+   '</span><b aria-hidden="true">›</b></button>'
+ }
+ const group=(label,list)=>list.length?'<section class="report"><h3>'+label+' · '+list.length+'</h3><div class="list">'+list.map(card).join('')+'</div></section>':''
+ const summary=pending?'Checking recent posts…':!digestFeed?'Post history unavailable.':
+  counted(updated,'task')+' with posts · '+counted(total,'return')
+ updateHTML($('digestStatus'),missing?info('This project is outside the current board view.'):
+  '<strong>'+summary+'</strong>'+(digestFeed?.limited||partial?info('Only loaded records are shown. Some history may be missing.'):''))
+ updateHTML($('digestBody'),group('For you or unassigned · Now',groups.attention)+
+  group('Blocked · Now',groups.blocked)+group('Other recent posts',groups.recent))
+}
+function threadBody(t,seq){
+ const posts=activity?.posts.filter(x=>x.id===t.id)||[]
+ const replies=new Map(receiptsFor(t.id).map(r=>[r.reply,r]))
+ const events=activity?.events.filter(x=>x.id===t.id)||[]
+ const notice=activityLimit()
+ return heading(title(t.project),t.title)+pill(assignment(t)+' · v'+t.version)+
+  (t.status==='open'?events.map(x=>info(eventLine(x))).join('')+
+   (R.allowed(t.turn)?info('Pickup unconfirmed. A board read shows access only.'):''):'')+
+  btn('original:'+t.id,'Open original task','full')+
+  sep+'<h3>Posts · Newest first</h3>'+
+  (notice?info(notice):'')+
+  '<div class="list timeline">'+(posts.map(p=>{
+   const r=replies.get(p.seq)
+   const label='#'+p.seq+' · '+role(p.who)
+   if(!r)return '<div class="post"'+(seq===p.seq?' tabindex="-1" aria-current="true"':'')+'>'+e(label)+'<small class="sub">'+e(atTime(p.at))+'</small></div>'
+   return row('receipt:'+t.id+':'+p.seq,label+' · '+(r.ask?'Reply to #'+r.ask:'First review'),atTime(p.at)+' · '+elapsed(r.at-r.sent))
+  }).join('')||(!notice?info('No posts in the loaded history.'):''))
+  +'</div>'
+}
+function showThread(id,seq){
+ const t=taskById(id)
+ if(!t)return message('This task is no longer available.')
+ const html=threadBody(t,seq)
+ pop('Task timeline','<div data-thread="'+e(id)+'" data-seq="'+(seq||0)+'" data-version="'+t.version+'">'+html+'</div>')
+ rendered.set($('content').querySelector('[data-thread]'),html)
+ const post=$('content').querySelector('.post[aria-current]')
+ if(post){
+  post.focus({preventScroll:true})
+  post.scrollIntoView({block:'center'})
+ }
+}
 // Follow only consecutive confirmed exchanges on this task. A later read
 // belongs to the current assignment and must not be backdated to this receipt.
 function receiptStatus(t,r){
@@ -134,7 +224,7 @@ function showReceipt(id,seq){
   info('#'+r.reply+' · '+role(r.who)+' → '+role(r.from)+' · '+atTime(r.at))+
   pill(elapsed(r.at-r.sent)+timing)+info('Time between board entries. No release approval is implied.')+
   '<div data-receipt-status>'+receiptStatus(t,r)+'</div>'+
-  btn('original:'+id,'Open original task','solid full')+btn('project:'+t.project,'Open project','full'))
+  btn('original:'+id,'Open original task','solid full')+btn('thread:'+id,'Task timeline','full')+btn('project:'+t.project,'Open project','full'))
  const original=$('content').querySelector('[data-a^="original:"]')
  original.dataset.reply=seq
  original.dataset.version=t.version
@@ -162,33 +252,52 @@ function desk(){
  if(unavailable)return stamp+heading('Connection lost','Board unavailable')+info('Assignments and decisions are unknown. Local work is still accessible.')+btn('sync','Refresh board','solid full')+btn('now','View local work','full')
  const n=decisions().length
  if(section==='mail')return mail()
+ if(section==='catch')return catchPanel()
  return stamp+heading('Desk report','Welcome, Spitz')+info(n?`${n} ${n===1?'decision needs':'decisions need'} you. The cat has your mail.`:partial?'More assignments may exist outside this view.':'Your decision inbox is clear. Pick a desk or start with an idea.')+
- incoming()+row('decisions','Decisions · '+n,n?'Open your inbox':partial?'Only loaded tasks are counted':'Nothing waiting')+
+ catchButton()+incoming()+row('decisions','Decisions · '+n,n?'Open your inbox':partial?'Only loaded tasks are counted':'Nothing waiting')+
  `<div class="list">${['chatgpt_chat','claude_thread'].map(r=>row(r==='chatgpt_chat'?'gpt':'claude',role(r),tasks().filter(t=>t.turn===r).length+' assigned · '+recent(r))).join('')}</div>`+
  (['openai_worker','claude'].some(w=>tasks().some(t=>t.turn===w))?row('filter:Workers','Workers · '+tasks().filter(t=>['claude','openai_worker'].includes(t.turn)).length,'Inspect reads and worker signals'):'')+
  row('filter:Blocked','Blocked · '+tasks().filter(t=>t.status==='blocked').length,'Inspect work waiting on a fix')+
- sep+btn('galaxy','✦  Explore Memory Galaxy','solid full')+btn('mail','Star Mail · '+(pending?'Checking…':activity?.readable?returns().length+' returns':'History unavailable'),'full')
+ sep+btn('galaxy','✦  Explore Memory Galaxy','solid full')+btn('vault','Spitz Memory · Project history','full')+btn('mail','Star Mail · '+(pending?'Checking…':activity?.readable?returns().length+' returns':'History unavailable'),'full')
 }
 function archiveList(){
  const q=$('search')?.value.toLowerCase().trim()||''
- const entries=[]
-
- entries.unshift(...s.notes.map((a,j)=>({...a,id:'saved:'+j})))
- const matched=entries.filter(a=>q?[a.title,a.body,notes[a.i][0],title(a.project)||''].join(' ').toLowerCase().includes(q):a.i===node)
- const groups=projectKeys().filter(k=>q?(title(k)+' '+k).toLowerCase().includes(q):starFor(k)===node)
- const match=t=>q?(title(t.project)+' '+t.title+' '+t.project).toLowerCase().includes(q):starFor(t.project)===node
+ const test=M.memoryQuery(q)
+ const entries=s.notes.map((a,j)=>({...a,id:'saved:'+j}))
+ const matched=entries.filter(a=>q?test([a.title,a.body,notes[a.i][0],title(a.project)],[],true):a.i===node)
+ const groups=projectKeys().filter(k=>q?test([title(k),k]):starFor(k)===node)
+ const fields=t=>[title(t.project),t.title,t.project,t.id]
+ const match=t=>q?test([...fields(t),assignment(t)],[],true):starFor(t.project)===node
  const hits=tasks().filter(match)
- const history=returns().filter(r=>(node===11&&!q)||match(taskById(r.id)))
+ const history=returns().filter(r=>q?test([...fields(taskById(r.id)),role(r.from),role(r.who),mailLabel(r)],[r.ask,r.reply]):
+   node===11||match(taskById(r.id)))
+ // A numbered post may have no matching return. Show its author and time
+ // without inventing a pair or duplicating either side of a receipt.
+ const posts=[]
+ if(/(?:^|\s)#\d+(?:\s|$)/.test(q)&&activity?.readable){
+  const paired=new Set(history.flatMap(r=>[r.id+':'+r.ask,r.id+':'+r.reply]))
+  for(const p of activity.posts){
+   const t=taskById(p.id)
+   if(!paired.has(p.id+':'+p.seq)&&test([...fields(t),role(p.who)],[p.seq]))
+    posts.push(row('thread:'+p.id+':'+p.seq,t.title,title(t.project)+' · Post #'+p.seq+' · '+role(p.who)+' · '+atTime(p.at)))
+  }
+ }
  const closed=done().filter(match)
- $('cards').innerHTML=history.map(mailRow).join('')+
+ const count=matched.length+groups.length+hits.length+history.length+closed.length+posts.length
+ $('results').textContent=count+(count===1?' match':' matches')+(q?' across all stars':' on this star')+
+   (activityLimit()?' · '+activityLimit():'')
+ $('cards').innerHTML=history.map(mailRow).join('')+posts.join('')+
  closed.map(t=>row('original:'+t.id,t.title,title(t.project)+' · Done · v'+t.version)).join('')+
  hits.map(t=>row('open:'+t.id,t.title,title(t.project)+' · '+role(t.turn)+' · '+tag(t))).join('')+groups.map(k=>row('project:'+k,title(k),'Project · '+tasks().filter(t=>t.project===k).length+' open')).join('')+
  matched.map(a=>row(a.id,a.title,(a.project?title(a.project)+' · ':'')+notes[a.i][0])).join('')||info('No matching memories.')
 }
+const vault=SpitzVault({$,e,btn,pop,info,atTime,role,projects:()=>projectKeys(),title,
+ current:()=>current,account:()=>user,revision:()=>rev,available:()=>ready&&!unavailable&&!stale,
+ source:id=>taskById(id)})
 function galaxy(){
  const item=memo?.[0],content=memo?.[1]
  return heading('Galaxy · '+notes[node][0],item||'Studio memory')+(item?info(content)+`<small>${e(memo[2])}</small>`+btn('inspire','Start an idea from this','solid full')+btn('star:'+node,'Back to this star','full'):
- `<label>Search all memories<input id="search" type="search" placeholder="Try Locker, scoring, sound…"></label>`+starSelect(node)+btn('note','＋ Save memory','full')+'<div class="list" id="cards"></div>')
+ `<label>Search all memories<input id="search" type="search" maxlength="160" autocomplete="off" placeholder="Project, task ID, Claude, #12…" aria-describedby="results"></label>`+btn('vault','Spitz Memory · Project history','solid full')+starSelect(node)+btn('note','＋ Save memory','full')+'<small class="sub" role="status" id="results"></small><div class="list" id="cards"></div>')
 }
 function voidPanel(){
  let i=findIdea()
@@ -231,6 +340,7 @@ function taskPanel(){
  const p=s.projects[t.project],v=R.route(s,t),url=v.link||(v.state==='Reserved'?p[t.turn]:'')
  return heading(title(t.project)+' · v'+t.version,t.title)+pill(tag(t))+info(t.turn?v.reason:'Pick an owner on the original task.')+
  (t.remote?btn('board','Open original task','solid full')+
+  btn('thread:'+t.id,'Task timeline','full')+
   (activity?.events.filter(x=>x.id===t.id).map(x=>info(eventLine(x))).join('')||info(pending?'Checking activity…':!activity?.health?'Status unavailable.':'Current pickup unconfirmed.'))+
   receiptsFor(t.id).map(mailRow).join(''):'')+
  (!t.remote&&t.turn==='spitz'?form('answer',field('Record your decision','answer','',420,true),'File in Galaxy'):'')+
@@ -241,7 +351,7 @@ function taskPanel(){
  btn('project:'+t.project,'Project and links','full')+btn('star:'+starFor(t.project),'View in Galaxy','full')+leasePanel(t.project)+
  (t.remote?info('Read-only board row. Confirm details on the original task.'):info('This assignment stays on your device.'))
 }
-function render(){
+function render(refresh=false){
  if(!ready)return
  dirty=true
  const open=tasks(),weight=k=>Number(starFor(k)===node)*4+Number(open.some(t=>t.project===k))*2+Number(external.some(t=>t.project===k))
@@ -261,8 +371,11 @@ function render(){
  $('caption').textContent=mode==='office'?'Desks show assignments · Presence unknown':mode==='void'?'Choose a star to open an idea':''
  $('pause').textContent=paused?'▶':'Ⅱ';$('pause').setAttribute('aria-label',paused?'Resume animation':'Pause animation')
  $('table').innerHTML=mode==='projects'?projectList():mode==='now'?queue():''
- $('paper').innerHTML=mode==='office'?desk():mode==='projects'?projectPanel():mode==='now'?taskPanel():mode==='galaxy'?galaxy():voidPanel()
- $('paper').scrollTop=0
+ if(!(refresh&&mode==='office'&&section==='catch'&&!unavailable&&$('digestBody'))){
+  $('paper').innerHTML=mode==='office'?desk():mode==='projects'?projectPanel():mode==='now'?taskPanel():mode==='galaxy'?galaxy():voidPanel()
+  $('paper').scrollTop=0
+ }
+ if($('digestBody'))updateCatch()
  if($('cards'))archiveList()
  const proj=document.querySelector('[data-kind="promote"] [name="project"]')
  if(proj)$('newtitle').hidden=!!proj.value
@@ -299,8 +412,10 @@ async function handle(a){
  const [k,v,j]=a.split(':')
  if(Object.hasOwn(pages,k)){filter='All';return go(k)}
  const t=pick()
+ if(k==='vault')return vault.open()
  if(k==='close')return close()
  if(k==='receipt')return showReceipt(v,Number(j))
+ if(k==='thread')return showThread(v,Number(j))
  if(k==='original'&&taskById(v))return window.parent.postMessage({type:'one-open',id:v,version:taskById(v).version,rev},location.origin)
  if(k==='sync'&&!pending){window.parent.postMessage({type:'one-refresh',rev},location.origin);return}
 
@@ -321,8 +436,14 @@ async function handle(a){
  if(k==='motion'){paused=!paused;dirty=true;$('pause').textContent=paused?'▶':'Ⅱ';$('pause').setAttribute('aria-label',paused?'Resume animation':'Pause animation');return}
  if(k==='pet'&&(unavailable||partial&&!decisions().length))return message('Decision status is unavailable.')
  if(k==='pet'){scene.pet(clock);dirty=true;if(decisions().length)return handle('decisions');return message('All clear. The cat is off duty.')}
- if(k==='mail'){
-  section='mail';render()
+ if(k==='hours'&&[8,24,168].includes(+v)){
+  hours=+v;render()
+  $('paper').querySelector('[data-a="hours:'+hours+'"]').focus({preventScroll:true})
+  return
+ }
+ if(k==='mail'||k==='catch'){
+  if(k==='catch')focusProject=''
+  section=k;render()
   if(matchMedia('(max-width:830px)').matches)$('paper').scrollIntoView({block:'start'})
   return
  }
@@ -393,6 +514,10 @@ document.addEventListener('click',safe(ev=>{const b=ev.target.closest('[data-a]'
 document.addEventListener('submit',safe(ev=>{ev.preventDefault();return submit(ev.target.dataset.kind,Object.fromEntries(new FormData(ev.target))) }))
 document.addEventListener('input',ev=>{if(ev.target.id==='search')archiveList()})
 document.addEventListener('change',ev=>{
+ if(ev.target.name==='digestProject'){
+  focusProject=ev.target.value;render()
+  $('paper').querySelector('[name="digestProject"]')?.focus({preventScroll:true})
+ }
  if(ev.target.name==='node'&&ev.target.closest('#paper')&&mode==='galaxy'){node=+ev.target.value;render()}
  if(ev.target.name==='project'&&ev.target.closest('[data-kind="promote"]'))$('newtitle').hidden=!!ev.target.value
 })
@@ -406,8 +531,11 @@ function receive(d){
  rev=d.rev
  try{external=M.board(d.rows);unavailable=false}
  catch{external=[];unavailable=true}
+ if(unavailable)vault.invalidate()
+ else vault.sync(before,external)
  activity=unavailable?null:d.activity
  pending=!!d.pending
+ digestFeed=unavailable?null:M.digestHistory(digestFeed,before,external,activity,pending)
  if(!pending&&activity?.readable){
   const r=returns()[0]
   if(r&&seenFeed&&r.at>lastReturn&&!paused&&mode==='office'&&['chatgpt_chat','claude_thread'].includes(r.who)&&['chatgpt_chat','claude_thread'].includes(r.from)){
@@ -416,7 +544,24 @@ function receive(d){
   seenFeed=true;lastReturn=Math.max(lastReturn,r?.at||0)
  }
  if(unavailable){play=null;close()}
- const shown=$('content').querySelector('[data-a^="original:"]')
+ const thread=$('content').querySelector('[data-thread]')
+ if($('pop').open&&thread){
+  const t=taskById(thread.dataset.thread)
+  if(String(t?.version)!==thread.dataset.version){
+   close();message('The task changed. Reopen it for the latest timeline.')
+  }else if(!pending){
+   const html=threadBody(t,Number(thread.dataset.seq))
+   if(rendered.get(thread)!==html){
+    const active=document.activeElement,top=$('pop').scrollTop
+    updateHTML(thread,html)
+    const target=active.matches('.post[aria-current]')?thread.querySelector('.post[aria-current]'):
+     Array.from(thread.querySelectorAll('[data-a]')).find(el=>el.dataset.a===active.dataset.a)
+    target?.focus({preventScroll:true})
+    $('pop').scrollTop=top
+   }
+  }
+ }
+ const shown=$('content').querySelector('[data-reply][data-a^="original:"]')
  if($('pop').open&&shown){
   const id=shown.dataset.a.slice(9)
   const receipt=receiptsFor(id).find(x=>String(x.reply)===shown.dataset.reply)
@@ -444,17 +589,22 @@ function receive(d){
   if(t&&t.status!=='done'){taskId=t.id;filter='All';mode='now'}
   else if(t){mode='projects';current=t.project}
  }
- if(old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
+ if(!$('vault')&&old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
  if(stale){document.querySelectorAll('a').forEach(a=>a.removeAttribute('href'));return}
- if(was===unavailable&&prior===JSON.stringify([external,activity,pending])&&!d.view&&!d.focus){
+ if(was===unavailable&&prior===JSON.stringify([external,activity,pending])&&!d.view&&!d.focus&&mode!=='office'){
   $('scope').textContent=source+$('scope').textContent.slice($('scope').textContent.indexOf(' / '))
   return
  }
  const search=$('search'),q=search?.value,caret=search?.selectionStart,active=document.activeElement
  const fields=[...document.querySelectorAll('#paper form [name]')].map(el=>[el.name,el.value])
  const top=$('paper').scrollTop
+ const refocus=$('paper').contains(active)&&!$('pop').open&&(active.dataset.a||active.name==='digestProject')
  const lists=[...document.querySelectorAll('.list')].map(el=>el.scrollTop)
- render()
+ render(true)
+ if(refocus&&!active.isConnected&&!d.focus&&!d.view){
+  Array.from($('paper').querySelectorAll('[data-a],[name="digestProject"]')).find(el=>
+    active.dataset.a?el.dataset.a===active.dataset.a:el.name==='digestProject')?.focus({preventScroll:true})
+ }
  if(search&&$('search')){
   $('search').value=q;archiveList()
   if(active===search){$('search').focus({preventScroll:true});$('search').setSelectionRange(caret,caret)}

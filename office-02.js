@@ -27,7 +27,7 @@ function officeFrameRows(snapshot){
  return snapshot?.map(({id,title,project,status,turn,version,updated_at})=>
    ({id,title,project,status,turn,version,updated_at})) ?? null
 }
-function attachStudio(button,account,openOriginal,galaxy,refresh,detail){
+function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemory){
  const host=location.origin,accept=officeLedger()
  let frame=null,snapshot=null,opened=false,focus='',view='',rev=0,at=0,disabled=false,expiry
  const shell=document.createElement('dialog')
@@ -38,6 +38,18 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail){
  back.style.cssText='background:#21192c;color:#fff0d0;height:42px;width:100%;border:none;font-weight:bold;cursor:pointer'
  back.onclick=()=>shell.close()
  shell.append(back);document.body.append(shell)
+ let memoryJob=0,memoryProject=''
+ async function readProject(d){
+  if(!readMemory||!opened||!snapshot||d.rev!==rev||!Number.isSafeInteger(d.job)||
+      !SpitzMemory.key(d.project)||Date.now()-at>=65000)return
+  const target=frame,job=++memoryJob,project=d.project
+  memoryProject=project
+  const live=()=>memoryJob===job&&target===frame&&shell.open&&!disabled&&opened&&snapshot&&
+    Date.now()-at<65000
+  let data=null
+  try{data=await readMemory(project,live)}catch{}
+  if(live())target.contentWindow.postMessage({type:'one-memory',job:d.job,user:account,rev,data},host)
+ }
  let generation=0, activity=null, pending=false
  const enrich=async()=>{
   if(!opened||!shell.open||!snapshot||disabled||pending)return
@@ -70,6 +82,8 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail){
  shell.onclose=()=>{if(shell.open)return;generation++;pending=false;activity=null;frame?.remove();frame=null;opened=false;focus=''}
  window.addEventListener('message',ev=>{
   if(disabled||!frame||!shell.open||ev.origin!==host||ev.source!==frame.contentWindow)return
+  if(ev.data?.type==='one-memory-read')void readProject(ev.data)
+  if(ev.data?.type==='one-memory-stop')memoryJob++
   if(ev.data?.type==='one-ready'&&!opened){
    opened=true
    if(Date.now()-at>=65000){sync(null);refresh()}
@@ -97,6 +111,7 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail){
   generation++;pending=false
   const next=accept(tasks)
   if(!next||JSON.stringify(next)!==JSON.stringify(snapshot))activity=null
+  if(memoryProject&&SpitzMemory.changed(snapshot,next,memoryProject)){memoryJob++;memoryProject=''}
   snapshot=next;at=Date.now()
   if(snapshot)expiry=setTimeout(()=>sync(null),65000)
   enrich();send();return !!snapshot
