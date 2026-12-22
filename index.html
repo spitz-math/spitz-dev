@@ -224,6 +224,8 @@ body.signed{min-height:100vh}
 <link rel="stylesheet" href="now.css">
 <link rel="stylesheet" href="studio-nav.css">
 <script src="studio-nav.js"></script>
+<script src="office/activity.js"></script>
+<script src="office-02.js"></script>
 <link rel="stylesheet" href="playtest.css">
 <script src="playtest.js"></script>
 </head>
@@ -351,17 +353,38 @@ function dashboardView() {
 }
 let view = dashboardView(), query = ''
 
+let dashboardRead = 0, pushStudio = () => true
 function shell() {
   document.body.classList.add('signed')
   app.innerHTML = `<studio-nav data-page="${view}"><div class="nowtools">
       <select id="proj" aria-label="Filter by project"></select><input type="search" id="q" aria-label="Find a task" placeholder="Search">
       <button class="make sec" id="ptnew" title="Claude plays one game on an exact build and reports">Playtest a game</button><button class="make" id="new">+ New task</button></div></studio-nav>
-    <div id="compacttools"></div><main><h1 id="workspacetitle" class="sr-only"></h1><div id="board"></div>
+    <div id="compacttools"></div><main><h1 id="workspacetitle" class="sr-only"></h1><div style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"><button id="enter-one" class="btn" style="background:#ffcc83;color:#251a26">✦ Office</button><button class="btn" id="enter-galaxy">Memory Galaxy</button></div><div id="board"></div>
     <footer class="deskfoot"><p class="sub" id="status"></p><details class="account"><summary>Account</summary><div>
       <span class="sub" id="who"></span><button id="bell">Phone alerts</button><button id="key">Set password</button>
       <button id="rf">Refresh</button><button id="out">Sign out</button></div></details></footer></main>
     <div class="shade" id="shade"></div><aside class="drawer" id="drawer" aria-label="Task"></aside>`
   const $ = id => document.getElementById(id)
+  if(typeof attachStudio==='function' && location.protocol==='https:'){
+    pushStudio = attachStudio($('enter-one'), draftUser, taskId => renderTask(taskId), $('enter-galaxy'), load, async rows => {
+      // Short lived, read-only enrichment while the Office is visible.
+      const [m,n] = await Promise.allSettled([
+        sb.from('studio_messages').select('task_id,seq,author,kind,set_turn,set_status,created_at')
+          .order('created_at',{ascending:false}).order('task_id').order('seq',{ascending:false}).limit(500),
+        sb.rpc('studio_now')
+      ])
+      const value = r => r.status==='fulfilled' && !r.value?.error ? r.value?.data : null
+      const messages = value(m)
+      return studioActivity(rows, Array.isArray(messages) ? messages.map(norm) : null, value(n))
+    })
+    sb.auth.onAuthStateChange((event,session)=>{
+      if(event==='SIGNED_OUT'||session && session.user?.id!==draftUser){
+        dashboardRead++
+        pushStudio.dispose()
+        location.reload()
+      }
+    })
+  }else{ $('enter-one').disabled=true; $('enter-galaxy').disabled=true }
   const tools = app.querySelector('.nowtools')
   const compact = matchMedia('(max-width:1000px)')
   const placeTools = () => {
@@ -443,10 +466,17 @@ async function setupBell(btn) {
 }
 
 async function load() {
-  const { data, error } = await sb.from('studio_tasks').select('*').order('updated_at', { ascending: false }).limit(200)
+  const read=++dashboardRead
+  let result
+  try { result = await sb.from('studio_tasks').select('*').order('updated_at', { ascending: false }).limit(200) }
+  catch { result = null }
+  if(read!==dashboardRead)return
   const st = document.getElementById('status')
-  if (error) { st.innerHTML = `<span class="err">Couldn't load tasks: ${esc(error.message)}</span>`; return }
-  tasks = data.map(norm); if (!document.getElementById('sp')) st.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour:'numeric', minute:'2-digit' }) + '. Refreshes every 20 seconds.'
+  const rows = result && !result.error && Array.isArray(result.data) ? result.data.map(norm) : null
+  try { pushStudio(rows) } catch { pushStudio.dispose?.() }
+  if(!rows){ st.textContent='Board unavailable or inconsistent. Previous cards may be out of date.'; return }
+  tasks = rows
+  if (!document.getElementById('sp')) st.textContent = 'Updated ' + new Date().toLocaleTimeString([], { hour:'numeric', minute:'2-digit' }) + '. Refreshes every 20 seconds.'
   renderBoard()
   if (openId) renderTask(openId, true)
 
@@ -736,7 +766,7 @@ async function renderNow(vis) {
     if (state.live) nowLive = true
     const item = { title:t.title, project:t.project, id:t.id, reason:tm[0]?.kind === 'question' ? tm[0].body.split('\n')[0].slice(0,180) : state.detail || state.label, action:'Open task' }
     if (t.status === 'blocked' || state.cls === 'bad') {
-      if (t.project === 'spitz-studio' && t.turn === 'chatgpt_chat') item.chat = { action:'Open in ChatGPT', href:startUrl('chatgpt', t) }
+      if (t.project === 'spitz-studio' && t.turn === 'chatgpt_chat') item.chat = { action:'ChatGPT route', href:startUrl('chatgpt', t) }
       urgent.push({ ...item, action:state.retry ? 'Review stopped run' : 'Resolve task' })
     } else if (!t.turn) {
       urgent.push({ ...item, reason:'No owner, so nobody will start it.', action:'Pick who does it' })
@@ -744,7 +774,7 @@ async function renderNow(vis) {
       const list = tm[0]?.kind === 'question' ? urgent : ordinary
       list.push({ ...item, action:state.pr ? 'Review PR' : tm[0]?.kind === 'question' ? 'Answer question' : 'Review task', href:state.pr })
     } else if (t.turn === 'chatgpt_chat') {
-      const chat = { action:'Open in ChatGPT', href:startUrl('chatgpt', t) }
+      const chat = { action:'ChatGPT route', href:startUrl('chatgpt', t) }
       const pair = !m.error && studioReturn(t, tm)
       if (pair && !pair.overdue && !groups.has(t.id) && !heldResult.error) {
         returns.push({ ...item, reason:pair.reason, action:'View handoff', second:chat })
@@ -807,11 +837,8 @@ async function retryRun(btn, out) {
   if (!error && data && data.retried) { nowLive = true; setTimeout(load, 2500) } else btn.disabled = false
 }
 
-// Opens a new chat with the instruction already typed in, so one click (plus Enter, if the app asks) starts that bot on this task.
-const startUrl = (who, t) => {
-  const msg = `check Task Drop: task ${t.id} ("${t.title}"). Read it with get_task and do your turn.`
-  return (who === 'chatgpt' ? 'https://chatgpt.com/?q=' : 'https://claude.ai/new?q=') + encodeURIComponent(msg)
-}
+// The project record owns the destination. Never pass a task title into a public query.
+const startUrl = (who, t) => '#one-route-' + encodeURIComponent(t.id).replaceAll("'",'%27')
 
 function closeTask(clearRoute = true) {
   drawerRequest++; openId = null; drawerLive = false; document.body.classList.remove('open')
@@ -969,7 +996,7 @@ async function renderTask(id, quiet) {
   d.dataset.sig = sig; d.dataset.task = id
   d.innerHTML = `<div class="dhead"><div class="grow"><h3>${esc(t.title)}</h3>
       <div class="sub">${esc(t.project)} · ${turnTxt} · started by ${esc(WHO[t.created_by] || t.created_by)} ${ago(t.created_at)}</div>
-      <div class="row start"><button class="btn dn status-action" id="task-state">${t.status === 'done' ? 'Reopen' : 'Mark done'}</button>${rs && rs.retry ? `<button class="btn gptw" id="retry" data-retry="${rs.retry}">Retry</button>` : gptTurn && !(rs && (rs.live || rs.hold)) ? '<button class="btn gptw" id="run">▶ run ChatGPT now</button>' : ''}<details class="chat-links"><summary>Open in chat</summary><div class="row"><a class="btn gpt" target="_blank" rel="noopener" href="${startUrl('chatgpt', t)}">ChatGPT</a><a class="btn cl" target="_blank" rel="noopener" href="${startUrl('claude', t)}">Claude</a></div></details>${readyHtml}</div>${runTxt ? `<div class="sub" id="rs">${runTxt}</div>` : '<div class="sub" id="rs"></div>'}</div><button class="btn" id="x">Close</button></div>
+      <div class="row start"><button class="btn dn status-action" id="task-state">${t.status === 'done' ? 'Reopen' : 'Mark done'}</button>${rs && rs.retry ? `<button class="btn gptw" id="retry" data-retry="${rs.retry}">Retry</button>` : gptTurn && !(rs && (rs.live || rs.hold)) ? '<button class="btn gptw" id="run">▶ run ChatGPT now</button>' : ''}<a class="btn" href="${startUrl('assigned', t)}">Project route</a>${readyHtml}</div>${runTxt ? `<div class="sub" id="rs">${runTxt}</div>` : '<div class="sub" id="rs"></div>'}</div><button class="btn" id="x">Close</button></div>
     <div class="dbody">${pt ? (pt.error ? `<p class="err">Playtest runs could not load: ${esc(pt.error)}</p>` : SpitzPlaytest.panel(pt)) : ''}${loose.length ? `<div class="picstrip"><div class="h">Pictures on this task</div><div class="thumbs">${loose.map(thumb).join('')}</div></div>` : ''}
       <details class="brief" ${msgs.length ? '' : 'open'}><summary>Brief<span class="briefpeek">${esc((t.brief || '').replace(/\s+/g, ' ').slice(0, 220))}</span></summary><div class="pre">${linkify(t.brief)}</div>${briefRefs}</details>
       ${timeline || '<p class="sub">No messages yet.</p>'}</div>
