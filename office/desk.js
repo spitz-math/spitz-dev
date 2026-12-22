@@ -1,0 +1,184 @@
+// Dashboard side of the Office desk. The Office frame has no network access: it asks, and this file
+// reads or writes through the signed-in dashboard connection. Row-level security and the task version
+// check in studio_post_message stay in charge. Nothing here is stored on the device.
+;(function(root){
+'use strict'
+const M=typeof module!=='undefined'&&module.exports?require('./memory.js'):root.SpitzMemory
+const WHO={spitz:'Spitz',chatgpt_chat:'ChatGPT',claude_thread:'Claude',openai_worker:'ChatGPT worker',claude:'Claude worker'}
+const CHATS=['claude_thread','chatgpt_chat']
+const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x)
+const clean=s=>String(s??'').replace(/\r\n?/g,'\n').replace(/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ')
+const short=(s,n)=>{s=clean(s).replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n-1).trimEnd()+'…':s}
+
+// A post can carry a ready-made question for Spitz:
+//   ASK SPITZ: Which song should the new game open with?
+//   OPTION (recommended): Neon Start | It teaches the first jump on the beat.
+//   OPTION: Hot Wire | It is louder, and the first tunnel is harder.
+// Merges, releases, deletions and costs are never answered here. If the title, the post or anything the AI added
+// after it speaks of one, the Office shows it without an answer box, and Spitz answers in chat. The whole text is
+// checked, not the shortened copy. A harmless mention also goes to chat: that costs a minute, the other way a mistake.
+const CHAT_ONLY=/\b(merg(e|es|ed|ing)|(un)?publish\w*|(re-?)?deploy\w*|(pre-?)?releas\w+|(re-?)?launch\w*|shipp(ed|ing)|ship (it|this|that|now|today|the (game|build|page))|roll(ed|ing)? ?(out|back)|revert\w*|push (it|this|that|them|to|live)|(go(es|ing)?|went|is|are|be|now|make \w+|set \w+) (live|public)|take \w+ (down|offline)|delet\w+|eras\w+|wip(e|es|ed|ing)|destroy\w*|purg(e|es|ed|ing)|trash\w*|discard\w*|overwrit\w+|uninstall\w*|get rid of|(remov\w+|drop|clear|reset)\b.{0,40}\b(data|database|table|files?|folders?|repo|repository|branch(es)?|accounts?|backups?|records?|history|prototypes?|pages?|builds?|copies|copy|leaderboards?|scores|saves)|buy\w*|bought|purchas\w+|pay(s|ing|ments?)?|paid|subscri\w+|spend\w*|spent|billing|bills?|invoices?|budgets?|costs?|costing|fees?|pric(e|es|ed|ing)|charg(e|es|ed|ing)|refunds?|credits|money|dollars?|bucks|usd|eur|gbp|cents)\b|[$€£¥]\s?\d|\d\s?[$€£¥]/i
+const chatOnly=(...parts)=>CHAT_ONLY.test(parts.map(x=>String(x??'')).join(' \n ').normalize('NFKC').replace(/\p{Cf}/gu,'').replace(/[\s\x00-\x1f_*`~]+/g,' '))
+function parseAsk(body){
+ const lines=clean(body).split('\n').map(x=>x.trim()),at=lines.findIndex(x=>/^ASK SPITZ:\s*\S/i.test(x))
+ if(at<0)return null
+ const question=short(lines[at].replace(/^ASK SPITZ:\s*/i,''),300),options=[]
+ for(const x of lines.slice(at+1)){
+  const m=/^OPTION\s*(\(recommended\))?\s*:\s*(.+)$/i.exec(x)
+  if(!m)continue
+  const [label,...rest]=m[2].split('|')
+  const name=short(label,60)
+  if(name&&!options.some(o=>o.label===name))options.push({label:name,effect:short(rest.join('|'),200),best:!!m[1]})
+  if(options.length===4)break
+ }
+ const chat=chatOnly(body)
+ return {question,options:chat||options.length<2?[]:options,chat}
+}
+// The verdict has to lead the post. A post that also says HOLD near the top is not a pass.
+function signal(m){
+ const head=clean(m.body).replace(/\s+/g,' ').trim().slice(0,140)
+ if(m.kind==='review'){
+  const p=/\b(PASS|CLEAR)\b/.exec(head)
+  return p&&p.index<=60&&!/\bHOLD\b/.test(head)&&!/\bREQUEST\b/.test(head)&&!/\b(not|no) (a )?(pass|clear)\b/i.test(head)?'pass':null
+ }
+ if(!['report','note','decision'].includes(m.kind))return null
+ const first=head.split(/(?<=[.!?])\s/)[0]
+ return /\b(is|are|now|went) live\b/i.test(first)&&!/\b(not|never|nothing|none|until|before|when|once|if|will|after)\b|n't\b/i.test(first)?'live':null
+}
+const held=(ask,chat)=>({...ask,options:chat?[]:ask.options,chat})
+async function need(q,why){const r=await q;if(r.error||!Array.isArray(r.data))throw Error(why);return r.data}
+async function pages(make,why,max=5000){
+ const rows=[]
+ for(;;){
+  const r=await make().range(rows.length,rows.length+999)
+  if(r.error||!Array.isArray(r.data)||!Number.isSafeInteger(r.count)||r.count>max)throw Error(why)
+  rows.push(...r.data)
+  if(rows.length>=r.count)return rows
+  if(!r.data.length)throw Error(why)
+ }
+}
+function reader(sb,account,norm=x=>x,clock=Date.now){
+ const asks=new Map(),marks=new Map();let since='',facts=null,gaps=0,factsAt=0,marksOk=false,era=0
+ async function readFacts(now,mine,board){
+  const order=()=>sb.from('studio_memory_v1').select('project,task_id,seq,category,summary,build,replaces',{count:'exact'}).order('project').order('task_id').order('seq')
+  const rows=await pages(order,'Summaries unavailable')
+  const ids=[...new Set(rows.map(r=>r.task_id))],title=new Map(),born=new Map(),version=new Map(),when=new Map()
+  for(let i=0;i<ids.length;i+=40){
+   const part=ids.slice(i,i+40),seqs=[...new Set(rows.filter(r=>r.seq&&part.includes(r.task_id)).map(r=>r.seq))]
+   for(const t of await need(sb.from('studio_tasks').select('id,title,version,created_at').in('id',part),'Sources unavailable')){title.set(t.id,t.title);version.set(t.id,t.version);born.set(t.id,t.created_at)}
+   if(seqs.length)for(const m of await pages(()=>sb.from('studio_messages').select('task_id,seq,created_at',{count:'exact'}).in('task_id',part).in('seq',seqs).order('task_id').order('seq'),'Dates unavailable',20000))when.set(m.task_id+'/'+m.seq,m.created_at)
+  }
+  // Checked again here, so a row that slipped past the table's rules is held back rather than shown.
+  const ok=r=>M.key(r.project)&&uuid(r.task_id)&&Number.isSafeInteger(r.seq)&&M.types.includes(r.category)&&M.line(r.summary,600)&&M.safe(r.summary+' '+(r.build||''))
+  // A note whose source did not come back whole is left out with its whole chain of replaced decisions.
+  // The same goes for a task that moved between the board and this read.
+  // Showing the rest could bring an older decision back as the current one.
+  const at=r=>Date.parse(r.seq?when.get(r.task_id+'/'+r.seq):born.get(r.task_id))||null
+  const key=(r,seq=r.seq)=>r.project+'/'+r.task_id+'/'+seq,by=new Map(rows.map(r=>[key(r),r]))
+  const root=r=>{while(r&&r.replaces!=null)r=by.get(key(r,r.replaces));return r?key(r):null}
+  const broken=new Set(rows.filter(r=>!root(r)||!at(r)||!(version.get(r.task_id)>r.seq)||board.has(r.task_id)&&board.get(r.task_id)!==version.get(r.task_id)).map(root))
+  const kept=rows.filter(r=>root(r)&&!broken.has(root(r)))
+  if(mine!==era)return
+  gaps=rows.length-kept.length;factsAt=now
+  facts=kept.map(r=>({project:r.project,id:r.task_id,seq:r.seq,category:r.category,replaces:r.replaces,
+   summary:ok(r)?r.summary:'(Held back by the safety check)',build:ok(r)?r.build||'':'',
+   title:M.line(title.get(r.task_id),240)&&M.safe(title.get(r.task_id))?title.get(r.task_id):'Task '+r.task_id.slice(0,8),
+   version:board.get(r.task_id)??0,at:at(r)})) // The version the board had before the read began. 0 = not on that board.
+ }
+ async function readAsk(t,mine){
+  const k=t.id+'@'+t.version
+  if(!asks.has(k)){
+   let posts=await need(sb.from('studio_messages').select('seq,author,kind,body,set_turn,created_at').eq('task_id',t.id).order('seq',{ascending:false}).limit(8),'Question unavailable')
+   posts=posts.map(norm)
+   if((posts[0]?.seq||0)!==t.version-1)return null // The task moved on. The next board read brings the new version.
+   const from=posts.find(p=>p.author!=='spitz'&&p.set_turn==='spitz')||posts.find(p=>p.author!=='spitz')
+   // The board's copy of a title is cut short for display, so the full one is read here.
+   const [full]=await need(sb.from('studio_tasks').select('title,brief,version,created_by,created_at').eq('id',t.id).limit(1),'Question unavailable')
+   if(full?.version!==t.version)return null
+   const handed=from?.set_turn==='spitz',later=p=>p.author!=='spitz'&&(!handed||p.seq>=from.seq)
+   // Later notes belong to the question too. With no hand-off to Spitz in reach, the brief may be the question,
+   // so it counts as well, and with older posts out of reach the answer has to happen in chat.
+   const chat=chatOnly(full.title,...posts.filter(later).map(p=>p.body),handed?'':full.brief)||!handed&&t.version>posts.length+1
+   const text=clean(from?from.body:full.brief).trim(),who=from?from.author:norm({author:full.created_by}).author||'',seq=from?.seq||0,at=Date.parse(from?from.created_at:full.created_at)||null
+   if(mine!==era)return null
+   for(const old of asks.keys())if(old.startsWith(t.id+'@'))asks.delete(old)
+   asks.set(k,{id:t.id,version:t.version,seq,who,at,text:text.slice(0,8000),back:CHATS.includes(who)?who:null,...held(parseAsk(text)||{question:'',options:[]},chat)})
+  }
+  return asks.get(k)
+ }
+ async function readMarks(mine){
+  // Post text is read here only to find a verdict. Only the verdict goes to the Office.
+  let q=sb.from('studio_messages').select('task_id,seq,kind,body,created_at').in('kind',['review','report','note','decision']).order('created_at',{ascending:false}).limit(since?60:40)
+  if(since)q=q.gte('created_at',new Date(Date.parse(since)-600000).toISOString())
+  const posts=await need(q,'Signals unavailable')
+  if(mine!==era)return
+  for(const m of posts){
+   if(!since||m.created_at>since)since=m.created_at
+   const what=signal(m)
+   if(what)marks.set(m.task_id+'/'+m.seq,{id:m.task_id,seq:m.seq,at:Date.parse(m.created_at),what})
+  }
+  marksOk=true
+ }
+ return {
+  async read(rows,fresh=false){
+   const run=era,mine=rows.filter(t=>t.status!=='done'&&(t.turn==='spitz'||!t.turn)).slice(0,20),now=clock()
+   const jobs=[Promise.all(mine.map(t=>readAsk(t,run).catch(()=>null))),readMarks(run).catch(()=>{if(run===era)marksOk=false})]
+   if(fresh||!facts||now-factsAt>=300000)jobs.push(readFacts(now,run,new Map(rows.map(t=>[t.id,t.version]))).catch(()=>{if(run===era)facts=null}))
+   const [list]=await Promise.all(jobs)
+   if(run!==era)throw Error('The board connection changed.')
+   return {asks:list.filter(Boolean),marks:marksOk?[...marks.values()].sort((a,b)=>b.at-a.at):null,facts,gaps:facts?gaps:0}
+  },
+  // Called when the board is lost, so nothing read before it can be shown after it.
+  reset(){era++;asks.clear();marks.clear();since='';facts=null;gaps=0;factsAt=0;marksOk=false},
+  known:id=>!!facts?.some(f=>f.id===id),
+  async owner(){
+   const r=await sb.auth.getUser()
+   if(r.error||r.data?.user?.id!==account)throw Error('Sign in again, then retry.')
+  },
+  // Spitz's answer goes on the task as his own post and hands the turn back. A changed task writes nothing.
+  async answer(t,d){
+   const ask=asks.get(t.id+'@'+t.version)
+   if(!ask||d.seq!==ask.seq)throw Error('This question changed. Read the new one first.')
+   if(ask.chat)throw Error('This one needs your words in chat. Open the task to read it.')
+   const note=clean(d.text).trim(),pick=ask.options.find(o=>o.label===d.pick)
+   if(d.pick&&!pick||note.length>2000)throw Error('Check your answer.')
+   if(!pick&&!note)throw Error('Write an answer first.')
+   if(!CHATS.includes(d.to)&&d.to!=='done')throw Error('Choose who gets the answer.')
+   const about=ask.seq?' on #'+ask.seq:''
+   const body=[pick?'Spitz chose "'+pick.label+'"'+about+': '+ask.question:'Spitz answered'+about+':',note,
+    'Answered in the Office. This is not a go-ahead for a merge, a release, a deletion or anything that costs money. Those still need Spitz in chat.'].filter(Boolean).join('\n\n')
+   await this.owner()
+   const args={p_task_id:t.id,p_request_key:'office-answer-'+t.id+'-'+t.version,p_kind:'decision',p_body:body,p_refs:[],p_expected_version:t.version}
+   if(d.to==='done')args.p_set_status='done'
+   else Object.assign(args,{p_set_turn:d.to,p_set_status:t.status==='blocked'?'open':null})
+   const {data,error}=await sb.rpc('studio_post_message',args)
+   if(error)throw Error(short(error.message,200)||'Not sent. Try again.')
+   if(data?.conflict)throw Error('The task changed first, so nothing was sent. Read it again.')
+   if(!data?.message)throw Error('Could not confirm it was sent. Refresh the board before trying again.')
+   // The same key returns the first answer. It only counts as this answer when every part of it is the same.
+   const m=data.message,same=m.body===body&&m.kind===args.p_kind&&(m.set_turn??null)===(args.p_set_turn??null)&&(m.set_status??null)===(args.p_set_status??null)
+   if(data.duplicate&&!same)throw Error('Your earlier answer is already on the task'+(WHO[norm({turn:m.set_turn}).turn]?' and went to '+WHO[norm({turn:m.set_turn}).turn]:m.set_status==='done'?' and marked it done':'')+'. This one was not sent. Refresh the board to see it.')
+  },
+  async create(d){
+   const title=short(d.title,150),more=clean(d.brief).trim(),project=String(d.project||'').trim()
+   if(!uuid(d.key)||!title||more.length>4000||!/^[a-z0-9][a-z0-9-]{0,39}$/.test(project)||!CHATS.includes(d.to))throw Error('Check the idea, the project and who gets it.')
+   const brief=[title,more,'Sent to '+WHO[d.to]+' from Spitz\'s idea list in the Office. Start with a short plan and private work only. Nothing goes live, is deleted or costs money without Spitz\'s OK in chat.'].filter(Boolean).join('\n\n')
+   await this.owner()
+   const request='office-idea-'+d.key
+   const {data,error}=await sb.rpc('studio_create_task',{p_request_key:request,p_project:project,p_title:title,p_brief:brief,p_turn:d.to,p_refs:[]})
+   let task=data?.task
+   if(!task?.id){
+    const r=await sb.from('studio_tasks').select('id,project,title,brief').eq('request_key',request).limit(1)
+    task=r.data?.[0]
+   }
+   if(!task?.id)throw Error(error?short(error.message,200):'Could not confirm the new task. Refresh the board before trying again.')
+   // The key finds an earlier try. If the idea changed since, say so instead of dropping the edits.
+   if(task.project!==project||task.title!==title||task.brief!==brief)throw Object.assign(Error('An earlier version of this idea is already on the board, so these changes were not sent. Send again to add them as a separate task.'),{taken:true})
+   return {id:task.id}
+  }
+ }
+}
+const api={reader,parseAsk,chatOnly,signal,WHO}
+if(typeof module!=='undefined'&&module.exports)module.exports=api
+else root.SpitzDesk=api
+})(globalThis)
