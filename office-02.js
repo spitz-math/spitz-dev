@@ -27,15 +27,15 @@ function officeFrameRows(snapshot){
  return snapshot?.map(({id,title,project,status,turn,version,updated_at})=>
    ({id,title,project,status,turn,version,updated_at})) ?? null
 }
-function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemory){
+function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemory,desk=null){
  const host=location.origin,accept=officeLedger()
  let frame=null,snapshot=null,opened=false,focus='',view='',rev=0,at=0,disabled=false,expiry
  const shell=document.createElement('dialog')
  shell.setAttribute('aria-label','Spitz Studio')
- shell.style.cssText='background:#0c0c19;color:#ffedcb;border:1px solid #63546e;border-radius:16px;width:98vw;height:97dvh;padding:0;max-width:1600px;max-height:97dvh;overflow:hidden'
+ shell.style.cssText='background:#0b0c14;color:#f2f0f8;border:1px solid #35394a;border-radius:12px;width:98vw;height:97dvh;padding:0;max-width:1600px;max-height:97dvh;overflow:hidden'
  const back=document.createElement('button')
  back.textContent='‹ Return to dashboard'
- back.style.cssText='background:#21192c;color:#fff0d0;height:42px;width:100%;border:none;font-weight:bold;cursor:pointer'
+ back.style.cssText='background:#161822;color:#d4dcf4;height:42px;width:100%;border:0;border-bottom:1px solid #35394a;font:600 14px "JetBrains Mono",monospace;cursor:pointer'
  back.onclick=()=>shell.close()
  shell.append(back);document.body.append(shell)
  let memoryJob=0,memoryProject=''
@@ -49,6 +49,50 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   let data=null
   try{data=await readMemory(project,live)}catch{}
   if(live())target.contentWindow.postMessage({type:'one-memory',job:d.job,user:account,rev,data},host)
+ }
+ // Questions for Spitz, reviewed summaries and review results. Read apart from the board, so a slow or failed
+ // read never holds the board back. The Office drops its copy whenever the board is lost.
+ let extra=null,extraJob=0,extraBusy=false,extraFresh=true
+ const sendExtra=()=>{
+  if(!extra||!frame||!opened||!shell.open||disabled||!snapshot)return
+  // Only what still matches this board goes out: questions at their exact version, and notes that were
+  // read at this version of their task or later. The rest waits for the next read.
+  const now=new Map(snapshot.map(t=>[t.id,t]))
+  const asks=(extra.asks||[]).filter(a=>{const t=now.get(a.id);return t&&t.version===a.version&&t.status!=='done'&&(!t.turn||t.turn==='spitz')})
+  const marks=extra.marks&&extra.marks.filter(m=>now.has(m.id))
+  const facts=extra.facts&&extra.facts.filter(f=>!now.has(f.id)||f.version>=now.get(f.id).version)
+  frame.contentWindow.postMessage({type:'one-extra',user:account,asks,marks,facts,gaps:(extra.gaps||0)+(facts?extra.facts.length-facts.length:0)},host)
+ }
+ async function readExtra(){
+  if(!desk||!opened||!shell.open||!snapshot||disabled||extraBusy)return
+  const job=++extraJob,fresh=extraFresh,base=snapshot
+  extraBusy=true;extraFresh=false
+  let data=null
+  try{data=await desk.read(snapshot,fresh)}catch{}
+  if(job!==extraJob)return
+  extraBusy=false
+  if(!opened||!shell.open||!snapshot||disabled)return
+  extra=data;sendExtra()
+  if(base!==snapshot)void readExtra() // The board moved while this was being read.
+ }
+ // One write at a time. The task has to match the board Spitz was looking at.
+ let writing=false
+ async function write(d){
+  if(!desk||!Number.isSafeInteger(d.job))return
+  const target=frame
+  const reply=o=>{if(target===frame&&shell.open&&!disabled)target.contentWindow.postMessage({type:'one-done',user:account,job:d.job,...o},host)}
+  if(writing)return reply({error:'Still sending the last one.'})
+  if(!snapshot||Date.now()-at>=65000)return reply({error:'The board is not connected. Nothing was sent.'})
+  writing=true
+  try{
+   if(d.type==='one-answer'){
+    const t=snapshot.find(x=>x.id===d.id)
+    if(!t||t.version!==d.version||t.status==='done'||t.turn&&t.turn!=='spitz')throw Error('The task changed first, so nothing was sent. Read it again.')
+    await desk.answer(t,d);reply({ok:true})
+   }else reply({ok:true,...await desk.create(d)})
+  }catch(err){reply({error:err?.message||'Not sent. Try again.',taken:!!err?.taken})}
+  writing=false
+  refresh()
  }
  let generation=0, activity=null, pending=false
  const enrich=async()=>{
@@ -79,19 +123,21 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   frame.src='./studio-office-02.html'
   shell.append(frame);shell.showModal()
  }
- shell.onclose=()=>{if(shell.open)return;generation++;pending=false;activity=null;frame?.remove();frame=null;opened=false;focus=''}
+ shell.onclose=()=>{if(shell.open)return;generation++;pending=false;activity=null;extraJob++;extraBusy=false;extra=null;extraFresh=true;desk?.reset();frame?.remove();frame=null;opened=false;focus=''}
  window.addEventListener('message',ev=>{
   if(disabled||!frame||!shell.open||ev.origin!==host||ev.source!==frame.contentWindow)return
   if(ev.data?.type==='one-memory-read')void readProject(ev.data)
   if(ev.data?.type==='one-memory-stop')memoryJob++
+  if(['one-answer','one-create'].includes(ev.data?.type)&&opened)void write(ev.data)
   if(ev.data?.type==='one-ready'&&!opened){
    opened=true
    if(Date.now()-at>=65000){sync(null);refresh()}
-   else {enrich();send()}
+   else {enrich();send();void readExtra()}
   }
-  if(ev.data?.type==='one-refresh'&&opened&&!pending&&ev.data.rev===rev)refresh()
+  if(ev.data?.type==='one-refresh'&&opened&&!pending&&ev.data.rev===rev){extraFresh=true;refresh()}
   if(ev.data?.type==='one-open'&&opened&&ev.data.rev===rev&&Date.now()-at<65000&&
-     snapshot?.some(x=>x.id===ev.data.id&&x.version===ev.data.version)){
+     (snapshot?.some(x=>x.id===ev.data.id&&x.version===ev.data.version)||
+      snapshot&&!snapshot.some(x=>x.id===ev.data.id)&&desk?.known(ev.data.id))){
     shell.close();openOriginal(ev.data.id)
   }
  })
@@ -110,14 +156,15 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   clearTimeout(expiry)
   generation++;pending=false
   const next=accept(tasks)
-  if(!next||JSON.stringify(next)!==JSON.stringify(snapshot))activity=null
+  if(!next||JSON.stringify(next)!==JSON.stringify(snapshot)){activity=null;extraFresh=true}
   if(memoryProject&&SpitzMemory.changed(snapshot,next,memoryProject)){memoryJob++;memoryProject=''}
   snapshot=next;at=Date.now()
   if(snapshot)expiry=setTimeout(()=>sync(null),65000)
-  enrich();send();return !!snapshot
+  if(!snapshot){extraJob++;extraBusy=false;extra=null;desk?.reset()}
+  enrich();send();sendExtra();void readExtra();return !!snapshot
  }
  sync.dispose=()=>{
-  disabled=true;generation++;pending=false;activity=null;clearTimeout(expiry);snapshot=null;frame?.remove();frame=null
+  disabled=true;extraJob++;extra=null;desk?.reset();generation++;pending=false;activity=null;clearTimeout(expiry);snapshot=null;frame?.remove();frame=null
   if(shell.open)shell.close()
   button.disabled=true;if(galaxy)galaxy.disabled=true
  }

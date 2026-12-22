@@ -154,7 +154,7 @@ function changed(before,after,project){
  const arrivals=after.findIndex(t=>prior.has(t.id))
  return arrivals<before.length-missing||before.slice(missing).some(t=>now.has(t.id))
 }
-const api={changed,assemble,load,search,links,pack,markdown,key,types}
+const api={line,safe,changed,assemble,load,search,links,pack,markdown,key,types}
 if(typeof module!=='undefined')module.exports=api
 else root.SpitzMemory=api
 })(globalThis)

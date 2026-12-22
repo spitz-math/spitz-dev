@@ -226,6 +226,7 @@ body.signed{min-height:100vh}
 <script src="studio-nav.js"></script>
 <script src="office/activity.js"></script>
 <script src="office/memory.js"></script>
+<script src="office/desk.js"></script>
 <script src="office-02.js"></script>
 <link rel="stylesheet" href="playtest.css">
 <script src="playtest.js"></script>
@@ -377,7 +378,8 @@ function shell() {
       const value = r => r.status==='fulfilled' && !r.value?.error ? r.value?.data : null
       const messages = value(m)
       return studioActivity(rows, Array.isArray(messages) ? messages.map(norm) : null, value(n))
-    }, (project,live)=>SpitzMemory.load(sb,draftUser,project,norm,live))
+    }, (project,live)=>SpitzMemory.load(sb,draftUser,project,norm,live),
+      IDV >= 2 ? SpitzDesk.reader(sb,draftUser,norm) : null)
     sb.auth.onAuthStateChange((event,session)=>{
       if(event==='SIGNED_OUT'||session && session.user?.id!==draftUser){
         dashboardRead++

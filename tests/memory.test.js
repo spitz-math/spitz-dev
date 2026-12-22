@@ -162,14 +162,14 @@ test('Markdown exports literal reviewed text and navigable decision links only',
  A.match(md,/Replaces \[\[#Record 3\]\]/)
  A.doesNotMatch(md,/DO NOT COPY|PR #490/)
 })
-test('Office and Galaxy open the same vault, sanitize output and clear on lost board access',async()=>{
+test('the Galaxy opens the vault, sanitize output and clear on lost board access',async()=>{
  const events={},sent=[],els={}
  function el(id){return els[id]??={id,innerHTML:'',value:'',dataset:{},setAttribute(){},focus(){},contains(){return false},querySelector(){return null},addEventListener(){},showModal(){this.open=true},close(){this.open=false}}}
  const bind=(k,f)=>(events[k]??=[]).push(f)
  const ctx={location:{origin:'https://studio.invalid',protocol:'https:'},parent:{postMessage:o=>sent.push(o)},
   studioScene:()=>({projects:Array.from({length:14},(_,i)=>['Star '+i])}),matchMedia:()=>({matches:true}),requestAnimationFrame(){},setTimeout(){},clearTimeout(){},
-  addEventListener:bind,document:{getElementById:id=>['search','cards','digestBody','vault','vaultContent'].includes(id)&&!Object.values(els).some(x=>x.innerHTML.includes('id="'+id+'"'))?null:el(id),
-  querySelector:()=>null,querySelectorAll:()=>[],activeElement:el('none'),addEventListener:bind}}
+  addEventListener:bind,document:{getElementById:id=>['cards','digestBody','vault','vaultContent'].includes(id)&&!Object.values(els).some(x=>x.innerHTML.includes('id="'+id+'"'))?null:el(id),
+  body:{dataset:{},classList:{toggle(){}}},querySelector:()=>null,querySelectorAll:()=>[],activeElement:el('none'),addEventListener:bind}}
  ctx.window=ctx
  vm.createContext(ctx)
  const html=fs.readFileSync(require.resolve('../studio-office-02.html'),'utf8')
@@ -181,7 +181,7 @@ test('Office and Galaxy open the same vault, sanitize output and clear on lost b
  const emit=async(k,v)=>{for(const f of events[k])await f(v)}
  const send=d=>emit('message',{data:{type:'one-board',rev:1,user,at:Date.now(),rows:[job()],...d},origin:ctx.location.origin,source:ctx.parent})
  const click=(key,value)=>emit('click',{target:{closest:q=>q==='[data-'+key+']'?{dataset:{[key]:value}}:null}})
- await send({});A.match(el('paper').innerHTML,/data-a="vault"/)
+ await send({});A.match(el('paper').innerHTML,/At the desks/)
  await click('a','galaxy');A.match(el('paper').innerHTML,/data-a="vault"/)
  await click('a','vault');el('vaultKey').value='studio';el('vaultFilter').value='all';await click('v','load')
  A.equal(sent.at(-1).type,'one-memory-read')
