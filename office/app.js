@@ -100,19 +100,44 @@ const eventName=x=>({
 })[x.state]
 const eventLine=x=>role(x.who)+' · '+eventName(x)+' · '+atTime(x.at)
 const receiptsFor=id=>returns().filter(r=>r.id===id)
+const mailLabel=r=>r.source==='brief'?'First review':r.source==='exchange'?'Review exchange':role(r.who)+' '+r.kind
 function mailRow(r){
  const t=taskById(r.id)
- return row('receipt:'+r.id+':'+r.reply,t.title,title(t.project)+' · #'+r.ask+' → #'+r.reply+' · '+role(r.who)+' '+r.kind+' · '+elapsed(r.at-r.sent))
+ const start=r.source==='brief'?'Brief':'#'+r.ask
+ return row('receipt:'+r.id+':'+r.reply,t.title,title(t.project)+' · '+start+' → #'+r.reply+' · '+mailLabel(r)+' · '+elapsed(r.at-r.sent))
+}
+// Follow only consecutive confirmed exchanges on this task. A later read
+// belongs to the current assignment and must not be backdated to this receipt.
+function receiptStatus(t,r){
+ if(t.status==='done')return info('Task complete · v'+t.version)
+ if(t.status==='blocked')return info('Task blocked · v'+t.version)
+ if(t.version!==r.reply+1){
+  const next=receiptsFor(t.id).find(x=>x.ask===r.reply+1&&x.from===r.from&&x.who===r.who&&x.sent>=r.at)
+  return next?btn('receipt:'+t.id+':'+next.reply,'Next exchange · #'+next.ask+' → #'+next.reply,'full'):
+    info('Earlier exchange · current version '+t.version)
+ }
+ if(t.turn!==r.from)return info('Check the current assignment on the original task.')
+ const events=activity.events.filter(x=>x.id===t.id&&x.who===t.turn&&x.at>=r.at)
+ const lines=events.map(x=>info(eventLine(x))).join('')
+ return info('Current assignment · '+role(t.turn)+' · v'+t.version)+lines+
+  (R.allowed(t.turn)?info('Pickup unconfirmed. A board read shows access only.'):
+    !lines&&t.turn!=='spitz'?info('No current pickup confirmed.'):'')
 }
 function showReceipt(id,seq){
  const t=taskById(id),r=receiptsFor(id).find(r=>r.reply===seq)
  if(!r||!t)return message('That return has changed. Open Star Mail again.')
- pop('Returned '+r.kind,heading(title(t.project),t.title)+
-  info('#'+r.ask+' · '+role(r.from)+' → '+role(r.who)+' · '+atTime(r.sent))+
+ const brief=r.source==='brief',exchange=r.source==='exchange'
+ const start=brief?'Brief created by '+role(r.from):'#'+r.ask+' · '+role(r.from)+' → '+role(r.who)
+ const timing=brief?' to first review':exchange?' between reviews':' round trip'
+ pop(brief||exchange?mailLabel(r):'Returned '+r.kind,heading(title(t.project),t.title)+
+  info(start+' · '+atTime(r.sent))+
   info('#'+r.reply+' · '+role(r.who)+' → '+role(r.from)+' · '+atTime(r.at))+
-  pill(elapsed(r.at-r.sent)+' round trip')+info('The board records a reply. The outcome and any release decision are separate.')+
+  pill(elapsed(r.at-r.sent)+timing)+info('Time between board entries. No release approval is implied.')+
+  '<div data-receipt-status>'+receiptStatus(t,r)+'</div>'+
   btn('original:'+id,'Open original task','solid full')+btn('project:'+t.project,'Open project','full'))
- $('content').querySelector('[data-a^="original:"]').dataset.reply=seq
+ const original=$('content').querySelector('[data-a^="original:"]')
+ original.dataset.reply=seq
+ original.dataset.version=t.version
 }
 function recent(who){
  const post=activity?.posts.find(p=>p.who===who)
@@ -392,7 +417,17 @@ function receive(d){
  }
  if(unavailable){play=null;close()}
  const shown=$('content').querySelector('[data-a^="original:"]')
- if($('pop').open&&shown&&!pending&&(!activity?.readable||!receiptsFor(shown.dataset.a.slice(9)).some(x=>String(x.reply)===shown.dataset.reply)))close()
+ if($('pop').open&&shown){
+  const id=shown.dataset.a.slice(9)
+  const receipt=receiptsFor(id).find(x=>String(x.reply)===shown.dataset.reply)
+  // A different task can clear enrichment until the next snapshot settles.
+  if(String(taskById(id)?.version)!==shown.dataset.version||(!pending&&!receipt))close()
+  else if(!pending){
+   const status=$('content').querySelector('[data-receipt-status]')
+   const html=receiptStatus(taskById(id),receipt)
+   if(status&&status.innerHTML!==html)status.innerHTML=html
+  }
+ }
  if(!unavailable&&!was){
   const changed=external.filter(t=>t.status!=='done'&&(!before.some(a=>a.id===t.id)||before.some(a=>a.id===t.id&&t.version>a.version&&(a.turn!==t.turn||a.status!==t.status))))
   arrivals=[...new Set([...changed.map(t=>t.id),...arrivals])].filter(id=>external.some(t=>t.id===id&&t.status!=='done')).slice(0,3)

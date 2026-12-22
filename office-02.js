@@ -14,11 +14,18 @@ function officeLedger(){
    if(batch.has(id)||o&&(project!==o.project||version<o.version||version===o.version&&
        (status!==o.status||turn!==o.turn||title!==o.title)))return null
    const updated_at = typeof t.updated_at==='string' && Number.isFinite(Date.parse(t.updated_at)) ? t.updated_at : null
-   batch.set(id,{id,title,project,status,turn,version,updated_at})
+   // Keep the creation role and clock in the parent for first replies. Never read the brief here.
+   const created_by = key(t.created_by) ? t.created_by : null
+   const created_at = typeof t.created_at==='string' && Number.isFinite(Date.parse(t.created_at)) ? t.created_at : null
+   batch.set(id,{id,title,project,status,turn,version,updated_at,created_by,created_at})
   }
   for(const [id,t] of batch)seen.set(id,t)
   return [...batch.values()]
  }
+}
+function officeFrameRows(snapshot){
+ return snapshot?.map(({id,title,project,status,turn,version,updated_at})=>
+   ({id,title,project,status,turn,version,updated_at})) ?? null
 }
 function attachStudio(button,account,openOriginal,galaxy,refresh,detail){
  const host=location.origin,accept=officeLedger()
@@ -48,7 +55,7 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail){
  }
  const send=()=>{
   if(!frame||!opened||!shell.open||disabled)return
-  frame.contentWindow.postMessage({type:'one-board',user:account,rows:snapshot,focus,view,rev:++rev,at,activity,pending},host)
+  frame.contentWindow.postMessage({type:'one-board',user:account,rows:officeFrameRows(snapshot),focus,view,rev:++rev,at,activity,pending},host)
   focus='';view=''
  }
  const open=(id='',page='office')=>{

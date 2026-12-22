@@ -19,23 +19,50 @@ function studioActivity(tasks, messages, now, observed = Date.now()) {
       Number.isSafeInteger(m.seq) && m.seq > 0 && valid(stamp(m.created_at)) &&
       (!i || m.seq === list[i-1].seq + 1 && stamp(m.created_at) >= stamp(list[i-1].created_at)))
     if (consistent) {
-      if(list[0].seq !== 1) omitted++
+      let uncertain = list[0].seq !== 1
+      if (uncertain) omitted++
+      const created = stamp(t.created_at)
+      const directed = list.findLast(m => m.set_turn !== null)
+      // While uncertain, the preceding row may be pending OR already consumed.
+      // Emit nothing until both interpretations agree on the next start.
       let pending = null
       for (const m of list) {
         const at = stamp(m.created_at)
         if (roles.has(m.author)) posts.push({id:t.id, seq:m.seq, who:m.author, at})
         if (m.kind === 'note' && m.set_turn === null && m.set_status === null) continue
         const transfer = roles.has(m.author) && roles.has(m.set_turn) && m.author !== m.set_turn
-        if (transfer && pending && m.author === pending.set_turn && m.set_turn === pending.author &&
-            ['review','report','answer'].includes(m.kind) && [null,'done'].includes(m.set_status)) {
-          returns.push({id:t.id, from:pending.author, who:m.author, ask:pending.seq, reply:m.seq,
-            sent:stamp(pending.created_at), at, kind:m.kind})
-          pending = null
-        } else {
-          // A returned review can ask for fixes. The next report starts its own round.
-          pending = transfer && ['report','question','request'].includes(m.kind) &&
-            m.set_status === null ? m : null
+        const review = m.kind === 'review'
+        const reply = transfer && [null,'done'].includes(m.set_status)
+        // Only inferred pairs need this extra check. Explicit requests stand on their own.
+        const consistentTurn = m !== directed || t.status !== 'open' || t.turn === m.set_turn
+        if (m.seq === 1 && review && transfer && m.author !== t.created_by) {
+          // Creation is evidence of a start time, not a numbered message or an initial assignment.
+          if (reply && consistentTurn && m.set_turn === t.created_by && valid(created) && created <= at) {
+            returns.push({id:t.id, source:'brief', from:t.created_by, who:m.author, ask:null,
+              reply:m.seq, sent:created, at, kind:m.kind})
+          } else {
+            omitted++
+            // A missing clock prevents timing the brief, but a return to the
+            // creator still ends that exchange. Other destinations are ambiguous.
+            uncertain = m.set_turn !== t.created_by && m.set_status === null
+            if (uncertain) pending = m
+          }
+          continue
         }
+        const exchange = pending?.kind === 'review'
+        const matches = reply && pending && m.author === pending.set_turn && m.set_turn === pending.author &&
+          (exchange ? review && consistentTurn : ['review','report','answer'].includes(m.kind))
+        if (!uncertain && matches) {
+          returns.push({id:t.id, source:exchange?'exchange':'request', from:pending.author,
+            who:m.author, ask:pending.seq, reply:m.seq, sent:stamp(pending.created_at), at, kind:m.kind})
+          pending = null
+          continue
+        }
+        // A leading report can itself be a reply. A report after a review
+        // cannot, so the latter reliably starts a new submission.
+        const open = transfer && m.set_status === null
+        uncertain = uncertain && open && (review || m.kind === 'report') && (!pending || matches)
+        pending = open && ['report','question','request','review'].includes(m.kind) ? m : null
       }
     } else if (t.version > 1) omitted++
 

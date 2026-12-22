@@ -596,7 +596,7 @@ const mins = t => (Date.now() - new Date(t)) / 60e3
 const prOf = list => { for (const r of list) if (r.type === 'pr' || (r.url && /\/pull\/\d+/.test(r.url))) return r.url; return null }
 
 // Plain-language state from what the workers actually did, not just whose turn it is.
-function nowState(t, msgs, x) {
+function nowState(t, msgs, x, studioEvents = []) {
   const last = msgs[0], first = s => String(s || '').split('\n').find(l => l.trim()) || ''
   const pr = prOf([...msgs.flatMap(m => m.refs || []), ...(t.refs || [])])
   const st = { cls: '', label: '', detail: '', next: '', pr }
@@ -611,8 +611,38 @@ function nowState(t, msgs, x) {
       : 'Reply, hand it on, or mark it done.'
     return st
   }
+  // Use the same role, version and clock checks as the Office panel.
+  if (t.project === 'spitz-studio' && (t.turn === 'claude_thread' || t.turn === 'claude')) {
+    const event = studioEvents.find(e => e.id === t.id && e.who === t.turn)
+    const worker = t.turn === 'claude'
+    const label = worker ? 'Assigned to Claude worker' : 'Assigned to Claude thread'
+    const details = { read:'Board read', accepted:'Wake accepted', pending:'Wake pending', failed:'Wake failed' }
+    const age = event ? Math.max(0, Math.floor(mins(event.at))) : 0
+    const when = age < 1 ? 'just now' : age < 60 ? age + ' min ago' : Math.floor(age / 60) + ' h ago'
+    st.label = label
+    st.detail = (event ? details[event.state] + ' ' + when + ' · ' : '') + 'Pickup unconfirmed'
+    st.next = 'Check Star Mail for recorded activity.'
+    if (worker && event?.state === 'failed') {
+      st.cls = 'warn'
+      st.next = 'It retries up to 3 times, then the hourly check picks it up.'
+    } else if (worker && event?.state === 'accepted' && age >= 10) {
+      st.cls = 'warn'
+      st.next = 'No recorded open after 10 minutes. Check the Sprite Drop sign-in in Claude.'
+    } else if (worker && x && !event && x.wake?.version !== t.version && !x.noWake) {
+      st.next = 'The hourly check runs at :07 from 6 AM to 10 PM.'
+    }
+    if (mins(t.updated_at) > 30 && !st.cls) {
+      st.cls = 'warn'
+      st.detail += ' · no movement for ' + Math.floor(mins(t.updated_at)) + ' min'
+    }
+    if (Number.isSafeInteger(x?.handoffs) && x.handoffs >= 8) {
+      st.cls = 'warn'
+      st.next += ' Passed back and forth ' + x.handoffs + ' times without you. Open it and decide.'
+    }
+    return st
+  }
   const run = x && x.run, wake = x && x.wake
-  if (t.turn === 'chatgpt_chat') return Object.assign(st, { label: 'Waiting on your ChatGPT chat', detail: 'nothing starts by itself', next: 'Open it in ChatGPT when you are ready.' })
+  if (t.turn === 'chatgpt_chat') return Object.assign(st, { label: 'Assigned to ChatGPT', detail: 'Pickup unconfirmed', next: 'Check Star Mail for recorded activity.' })
   if (t.turn === 'claude_thread') return Object.assign(st, { label: 'A Claude thread has it', detail: 'no worker is woken', next: 'The thread reports back in your Claude project.' })
   if (t.turn === 'openai_worker') {
     const rs = runState(t, run, x && x.gptwake)
@@ -636,10 +666,11 @@ function nowState(t, msgs, x) {
 }
 
 // Newest first. Only activity after a return can extend the idle window.
-function studioReturn(t, rows, now = Date.now()) {
+function studioReturn(t, rows, now = Date.now(), health = null) {
   if (!t?.id || t.project !== 'spitz-studio' || t.status !== 'open' || t.turn !== 'chatgpt_chat') return null
-  if (!Number.isSafeInteger(t.version) || t.version < 3 || !Array.isArray(rows) || !Number.isFinite(now)) return null
-  let seq = t.version - 1, report, activity, next = now + 30000
+  if (!Number.isSafeInteger(t.version) || t.version < 2 || !Array.isArray(rows) || !Number.isFinite(now)) return null
+  if (typeof studioActivity !== 'function') return null
+  let seq = t.version - 1, report, activity, ask = null, next = now + 30000
   const age = at => {
     const min = Math.floor(Math.max(0, now - at) / 60000)
     if (!min) return 'just now'
@@ -654,8 +685,13 @@ function studioReturn(t, rows, now = Date.now()) {
     next = at
     if (m.kind === 'note') {
       if (m.author === 'claude_thread' && m.set_turn === null) continue
-      if (report || m.author !== 'chatgpt_chat' || (m.set_turn !== null && m.set_turn !== 'chatgpt_chat')) return null
+      if (m.author !== 'chatgpt_chat' || (m.set_turn !== null && m.set_turn !== 'chatgpt_chat')) return null
       if (typeof m.body !== 'string' || !m.body.trim()) return null
+      // A neutral note before the reply neither transfers the task nor resets the return clock.
+      if (report) {
+        if (m.set_turn !== null) return null
+        continue
+      }
       activity ||= { seq:m.seq, at }
       continue
     }
@@ -663,17 +699,30 @@ function studioReturn(t, rows, now = Date.now()) {
       if (m.author !== 'claude_thread' || m.set_turn !== 'chatgpt_chat' ||
           !['review','report'].includes(m.kind) || typeof m.body !== 'string' || !m.body.trim()) return null
       report = { seq:m.seq, at, type:m.kind === 'review' ? 'Review' : 'Report' }
+      if (m.seq === 1) break
       continue
     }
-    if (m.seq < 1 || m.author !== 'chatgpt_chat' || m.kind !== 'question' || m.set_turn !== 'claude_thread') return null
-    const overdue = now - (activity || report).at >= 1800000
-    let reason = report.type + ' #' + report.seq + ' returned for #' + m.seq + ' · ' + age(report.at)
-    if (activity) reason += ' · ChatGPT posted a note at #' + activity.seq + ' ' + age(activity.at)
-    reason += ' · Pickup unconfirmed'
-    if (overdue) reason += ' · No new chat activity for 30+ min. Open the chat to follow up.'
-    return { reason, overdue }
+    if (m.seq < 1 || m.author !== 'chatgpt_chat' || m.set_turn !== 'claude_thread' ||
+        typeof m.body !== 'string' || !m.body.trim()) return null
+    ask = m.seq
+    break
   }
-  return null
+  if (!report) return null
+  // Star Mail verifies the creator and creation time for a first review.
+  // A partial window with a missing request cannot count as a task brief.
+  const feed = studioActivity([t], rows, health, now)
+  const pair = feed.returns.find(r => r.reply === report.seq && r.ask === ask &&
+    r.from === 'chatgpt_chat' && r.who === 'claude_thread')
+  if (!pair || (ask === null && pair.source !== 'brief')) return null
+  const overdue = now - (activity || report).at >= 1800000
+  let reason = (pair.source === 'brief' ? 'First review #1 returned for the task brief' :
+    report.type + ' #' + report.seq + ' returned for #' + ask) + ' · ' + age(report.at)
+  if (activity) reason += ' · ChatGPT posted a note at #' + activity.seq + ' ' + age(activity.at)
+  const read = feed.events.find(e => e.state === 'read' && e.at >= report.at)
+  if (read) reason += ' · Board read ' + age(read.at)
+  reason += ' · Pickup unconfirmed'
+  if (overdue) reason += ' · No new chat activity for 30+ min. Check the saved conversation in Office or open ChatGPT.'
+  return { reason, overdue }
 }
 
 let nowSeq = 0
@@ -717,6 +766,8 @@ async function renderNow(vis) {
     }
   } else if (!n.error && n.data) health = n.data.health
   if (seq !== nowSeq || view !== 'now') return
+  const studioEvents = !n.error && typeof studioActivity === 'function'
+    ? studioActivity(tasks.filter(t => t.project === 'spitz-studio'), null, n.data).events : []
   const labels = new Map(tasks.map(t => [t.id, t]))
   const held = heldResult.data || []
   // playtest screenshots are evidence, not art (Playtest Loop P6): never ask for a decision on Now either
@@ -759,14 +810,23 @@ async function renderNow(vis) {
   }
   const urgent = [], ordinary = []
   const work = [], returns = []
+  // Only a unique status row can supply extra guidance for Studio.
+  const studioStatus = new Map()
+  if (!n.error && Array.isArray(n.data?.tasks)) for (const x of n.data.tasks) {
+    if (x?.id) studioStatus.set(x.id, studioStatus.has(x.id) ? null : x)
+  }
   nowLive = false
   for (const t of active) {
     const tm = msgs.filter(m => m.task_id === t.id)
-    const state = nowState(t, tm, extra[t.id])
+    const studioClaude = t.project === 'spitz-studio' && ['claude','claude_thread'].includes(t.turn)
+    const state = nowState(t, tm, studioClaude ? studioStatus.get(t.id) : extra[t.id], studioEvents)
     if (state.live) nowLive = true
     const item = { title:t.title, project:t.project, id:t.id, reason:tm[0]?.kind === 'question' ? tm[0].body.split('\n')[0].slice(0,180) : state.detail || state.label, action:'Open task' }
+    // A manual home link carries no task data. Saved conversation links stay in Office.
+    if (t.turn === 'chatgpt_chat')
+      item.home = { action:'Open ChatGPT', href:'https://chatgpt.com/' }
     if (t.status === 'blocked' || state.cls === 'bad') {
-      if (t.project === 'spitz-studio' && t.turn === 'chatgpt_chat') item.chat = { action:'ChatGPT route', href:startUrl('chatgpt', t) }
+      if (item.home) item.chat = { action:'Open Office', href:startUrl('chatgpt', t) }
       urgent.push({ ...item, action:state.retry ? 'Review stopped run' : 'Resolve task' })
     } else if (!t.turn) {
       urgent.push({ ...item, reason:'No owner, so nobody will start it.', action:'Pick who does it' })
@@ -774,12 +834,12 @@ async function renderNow(vis) {
       const list = tm[0]?.kind === 'question' ? urgent : ordinary
       list.push({ ...item, action:state.pr ? 'Review PR' : tm[0]?.kind === 'question' ? 'Answer question' : 'Review task', href:state.pr })
     } else if (t.turn === 'chatgpt_chat') {
-      const chat = { action:'ChatGPT route', href:startUrl('chatgpt', t) }
-      const pair = !m.error && studioReturn(t, tm)
+      const chat = { action:'Open Office', href:startUrl('chatgpt', t) }
+      const pair = !m.error && studioReturn(t, tm, Date.now(), n.error ? null : n.data)
       if (pair && !pair.overdue && !groups.has(t.id) && !heldResult.error) {
         returns.push({ ...item, reason:pair.reason, action:'View handoff', second:chat })
       } else {
-        const fallback = t.project === 'spitz-studio' ? 'Open the chat to check the assignment.' : 'Your chat is waiting for you to start it.'
+        const fallback = t.project === 'spitz-studio' ? 'Check the latest assignment in Office.' : 'Assigned to ChatGPT. Pickup unconfirmed.'
         ordinary.push({ ...item, ...chat, reason:pair ? pair.reason : fallback })
       }
     } else {
@@ -801,12 +861,12 @@ async function renderNow(vis) {
   const entry = (d, i) => {
     const cls = 'decision' + (i ? ' secondary' : '')
     const btn = (a, c) => {
-      const attrs = a.href ? `href="${esc(a.href)}" ${a.href.startsWith('https://') ? 'target="_blank" rel="noopener"' : ''}` : `data-open="${esc(a.id)}"`
+      const attrs = a.href ? `href="${esc(a.href)}" ${a.href.startsWith('https://') ? 'target="_blank" rel="noopener noreferrer"' : ''}` : `data-open="${esc(a.id)}"`
       const tag = a.href ? 'a' : 'button'
       return `<${tag} class="${c}" ${attrs}>${esc(a.action)}</${tag}>`
     }
     // The row's title opens the task (messages, pictures, brief); the buttons on the right are only the next step
-    const extra = [d.second, d.chat].filter(Boolean)
+    const extra = [d.second, d.chat, d.home].filter(Boolean)
     const acts = extra.length ? `<div class="entryacts"${d.chat ? ' style="flex-wrap:wrap"' : ''}>${btn(d, cls)}${extra.map(a => btn(a, 'decision secondary')).join('')}</div>` : btn(d, cls)
     const title = d.id ? `<button class="entrytitle" data-open="${esc(d.id)}" title="Open this task">${esc(d.title)}<span class="chev" aria-hidden="true">›</span></button>` : esc(d.title)
     return `<article class="entry"><div class="entrybody"><div><span class="projecttag">${esc(d.project)}</span><h3>${title}</h3><p class="reason">${esc(d.reason)}</p>${d.thumbs?.length ? `<div class="entrythumbs">${d.thumbs.map(src => `<img class="entrythumb" src="${esc(src)}" alt="">`).join('')}</div>` : ''}</div></div>${acts}</article>`
@@ -996,7 +1056,11 @@ async function renderTask(id, quiet) {
   d.dataset.sig = sig; d.dataset.task = id
   d.innerHTML = `<div class="dhead"><div class="grow"><h3>${esc(t.title)}</h3>
       <div class="sub">${esc(t.project)} · ${turnTxt} · started by ${esc(WHO[t.created_by] || t.created_by)} ${ago(t.created_at)}</div>
-      <div class="row start"><button class="btn dn status-action" id="task-state">${t.status === 'done' ? 'Reopen' : 'Mark done'}</button>${rs && rs.retry ? `<button class="btn gptw" id="retry" data-retry="${rs.retry}">Retry</button>` : gptTurn && !(rs && (rs.live || rs.hold)) ? '<button class="btn gptw" id="run">▶ run ChatGPT now</button>' : ''}<a class="btn" href="${startUrl('assigned', t)}">Project route</a>${readyHtml}</div>${runTxt ? `<div class="sub" id="rs">${runTxt}</div>` : '<div class="sub" id="rs"></div>'}</div><button class="btn" id="x">Close</button></div>
+      <div class="row start"><button class="btn dn status-action" id="task-state">${t.status === 'done' ? 'Reopen' : 'Mark done'}</button>${rs && rs.retry ? `<button class="btn gptw" id="retry" data-retry="${rs.retry}">Retry</button>` : gptTurn && !(rs && (rs.live || rs.hold)) ? '<button class="btn gptw" id="run">▶ run ChatGPT now</button>' : ''}<a class="btn" href="${startUrl('assigned', t)}">Project route</a>
+        <details class="chat-links"><summary>Open in chat</summary><div class="row">
+          <a class="btn gpt" target="_blank" rel="noopener noreferrer" href="https://chatgpt.com/">ChatGPT</a>
+          <a class="btn cl" target="_blank" rel="noopener noreferrer" href="https://claude.ai/">Claude</a>
+        </div></details>${readyHtml}</div>${runTxt ? `<div class="sub" id="rs">${runTxt}</div>` : '<div class="sub" id="rs"></div>'}</div><button class="btn" id="x">Close</button></div>
     <div class="dbody">${pt ? (pt.error ? `<p class="err">Playtest runs could not load: ${esc(pt.error)}</p>` : SpitzPlaytest.panel(pt)) : ''}${loose.length ? `<div class="picstrip"><div class="h">Pictures on this task</div><div class="thumbs">${loose.map(thumb).join('')}</div></div>` : ''}
       <details class="brief" ${msgs.length ? '' : 'open'}><summary>Brief<span class="briefpeek">${esc((t.brief || '').replace(/\s+/g, ' ').slice(0, 220))}</span></summary><div class="pre">${linkify(t.brief)}</div>${briefRefs}</details>
       ${timeline || '<p class="sub">No messages yet.</p>'}</div>
