@@ -2,7 +2,14 @@
 'use strict'
 const R=SpitzRoutes,M=OneModel,K=SpitzRecall,$=id=>document.getElementById(id),canvas=$('art'),scene=studioScene(canvas)
 const notes=scene.projects
+scene.ready=()=>{dirty=true}
+// A new size needs one new picture, also while motion is off.
+let shown='',born=0
+const resized=()=>{const r=canvas.getBoundingClientRect(),now=[r.width,r.height,window.devicePixelRatio].join();if(now!==shown){shown=now;dirty=true}}
+if(typeof ResizeObserver!=='undefined')new ResizeObserver(resized).observe(canvas)
+addEventListener('resize',resized)
 const e=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]))
+const TABS=['office','galaxy','void']
 const btn=(a,t,cl='')=>`<button type="button" class="${cl}" data-a="${e(a)}">${e(t)}</button>`
 const row=(a,t,sub='',on=false)=>`<button type="button" data-a="${e(a)}" class="entry ${on?'pick':''}"><span>${e(t)}${sub?`<small>${e(sub)}</small>`:''}</span><b>›</b></button>`
 const link=(url,t)=>`<a target="_blank" rel="noopener noreferrer" href="${e(url)}">${e(t)} ↗</a>`
@@ -14,7 +21,7 @@ const select=(label,name,pairs,v)=>`<label>${e(label)}<select name="${name}">${p
 const starSelect=i=>select('Memory star','node',notes.map((n,i)=>[i,n[0]]),i)
 const form=(name,body,action)=>`<form data-kind="${name}">${body}<button type="submit" class="gold full">${action}</button></form>`
 const stamp=`<svg viewBox="0 0 56 62" class="stamp" aria-hidden="true"><path fill="#215453" stroke="#f4b35d" stroke-width="4" stroke-dasharray="3 3" d="M2 2h52v58H2z"/><path d="M10 35L12 13l11 8h10l11-8 2 22-7 8H17z" fill="#ffac52"/><path d="M16 32l12 6 12-6-3 11H19z" fill="#ffe5ac"/><path stroke="#342138" stroke-width="2" fill="none" d="M16 29q3-5 7 0m10 0q3-5 7 0M25 33h6l-3 3z"/><path fill="#fff2ce" stroke="#b0673d" d="M9 40h38v14H9zM9 40l19 9 19-9"/></svg>`
-const pages={office:'The Office',galaxy:'Memory Galaxy',now:'Now',void:'Void',projects:'Projects'}
+const pages={office:'The Office',galaxy:'Memory Galaxy',now:'Now',void:'Ideas',projects:'Projects'}
 const role=x=>(R.allowed(x)?R.destinations[x]:null)||({spitz:'Spitz',claude:'Claude worker',openai_worker:'ChatGPT worker'})[x]||(x?'Unknown role':'Unassigned')
 const embedded=window.parent!==window && location.protocol==='https:'
 let sceneData={},s,db,user,channel,external=[],source='Private desk',mode='office',section='home',current='spitz-studio',node=11,filter='All',taskId='',idea='',memo,clock=0,hover='',paused=matchMedia('(prefers-reduced-motion: reduce)').matches,play=null,last=0,dirty=true,saving=false,stale=false,timer,ready=false
@@ -29,10 +36,24 @@ function updateHTML(el,html){
  rendered.set(el,html)
 }
 // Reviewed summaries, questions for Spitz and review results. All of it is dropped when the board is lost.
-const blank=()=>({facts:null,asks:new Map(),marks:null,ready:false})
+const blank=()=>({facts:null,asks:new Map(),lines:new Map(),marks:null,ready:false})
 let extra=blank(),factLimit=8,searching=false,wentOut=new Set(),sending=null,sendJob=0,fx=null
+// The open planet in the Galaxy: a number, 'all' for the list of them, or null when a star is open.
+let planet='all',centered=false
 let unavailable=embedded,partial=false,rev=0,loading,boardTime=0,arrivals=[]
 const starFor=id=>s.info[id]?.i??({'spitz-arcade':5,'spitz-studio':6,checkpoint:9,locker:0}[id]??3)
+let gamesFor=null,gamesSeen
+// A title that cannot be read costs only the new names. The planets fall back to their public ones.
+const games=()=>{
+ if(gamesFor!==external){
+  let found;try{found=M.games(external)}catch{found=M.games([])}
+  gamesSeen=found;gamesFor=external
+ }
+ return gamesSeen
+}
+// Some games are being renamed. Only the signed-in board knows the new name.
+const gameName=i=>scene.worlds[i][3]&&games()[i].name||scene.worlds[i][2]
+const gameTasks=i=>tasks().filter(t=>games()[i].about(t.title))
 const labelFor=id=>id==='spitz-arcade'?'Spitz Arcade':id
 const key=()=>'board:'+user
 const title=p=>s.info[p]?.title||labelFor(p)
@@ -55,17 +76,18 @@ const message=t=>{
 }
 function pop(name,html){
  $('toast').hidden=true;$('popTitle').textContent=name;$('content').innerHTML=html+'<p id="formError" role="alert"></p>';if(!$('pop').open)$('pop').showModal()
- if($('content').querySelector('[data-thread],[data-receipt-status],[data-fact],[data-ask]')){
+ if($('content').querySelector('[data-thread],[data-receipt-status],[data-fact],[data-ask],[data-thing]')){
   $('pop').scrollTop=0
   $('pop').querySelector('[data-a="close"]').focus({preventScroll:true})
  }
 }
 function close(){if($('pop').open)$('pop').close()}
-function explain(){pop('How it works',`<p><b>Needs you</b> shows every question and task waiting on you. Read it, tap a choice or write an answer, and it goes back to Claude or ChatGPT on the same task. <b>Not now</b> sets a task aside on this device until something on it changes.</p>
+function explain(){pop('How it works',`<p><b>Needs you</b> lists every question and task waiting on you. Tap one to read it and answer, and it goes back to Claude or ChatGPT. The × sets it aside on this device until something on it changes.</p>
+<p><b>In the works</b> is everything on the board that Claude or ChatGPT has, one tile for each thing. Tap a tile for every job behind it. Work that is not on the board does not show here.</p>
 <p>An answer here is never a go-ahead for a merge, a release or anything that costs money. Those still need your words in chat.</p>
 <p><b>Search</b> looks through reviewed summaries, tasks, posts and your own notes at once. A replaced decision always leads to the current one. Tap a star in the Galaxy to see what was decided there.</p>
-<p><b>Ideas</b> wait in the Void. Send one to Claude or ChatGPT and it becomes a real task on the board.</p>
-<p><b>The room</b> follows the board. A rocket and a trophy mean something went live. The cat stamps a review that passed. Desk numbers are assignments, not who is online.</p>
+<p><b>Ideas</b> wait on their own page. Send one to Claude or ChatGPT and it becomes a real task on the board.</p>
+<p><b>The room</b> follows the board. A rocket and a trophy mean something went live. The cat stamps a review that passed. A name on a tile is whose turn it is, not who is online.</p>
 <p>Star Mail pairs a hand-off with its reply. A board read shows access only, never that a chat started.</p>
 <p>Notes and ideas stay in this browser. Never enter passwords or student information.</p>${btn('backup','Export my notes and ideas')}`)}
 function openDB(){
@@ -131,13 +153,6 @@ const windowName=()=>hours===168?'7 days':hours+' hours'
 function activityLimit(){
  return pending?'Checking recent posts…':!activity?.readable?'Post history unavailable.':
   activity.limited||partial?'Only loaded records are shown. Some history may be missing.':''
-}
-function catchButton(){
- const digest=M.catchUp(external,activity,boardTime,hours)
- const summary=pending?'Checking recent posts…':!activity?.readable?'Post history unavailable':
-  counted(digest.updated,'task')+' with posts · '+counted(digest.returns,'return')+
-  (partial||activity.limited?' · Partial':'')
- return '<div class="catch-link">'+row('catch','Catch up · Last '+windowName(),summary)+'</div>'
 }
 function catchPanel(){
  return '<div class="row"><h2>Catch up</h2>'+btn('office','‹ Office')+'</div>'+
@@ -266,12 +281,15 @@ function countdown(now=new Date()){
  const n=Math.round((new Date(2027,0,11)-new Date(now.getFullYear(),now.getMonth(),now.getDate()))/DAY)
  return n<0?null:n
 }
+const thingOf=t=>M.thing(t.title)
+// The project is named only where two projects have a thing with the same name.
+const nameOf=g=>g.name+(g.twin?' · '+title(g.project):'')
+// The whole card opens the question. Choices sit on it, so a ready-made question takes two taps.
 function askCard(t){
- const a=askOf(t),main=a?.question||(a?.text?brief(a.text,150):'')
- return `<article class="ask"><small>${e(title(t.project))}${a?.at?' · '+e(ago(a.at)):''}${t.status==='blocked'?' · Blocked':''}</small>
- <h3>${e(t.title)}</h3>${main?`<p class="${a.question?'q':''}">${e(main)}</p>${a.chat?'<small>This one needs your words in chat.</small>':''}`:t.remote&&!extra.ready?'<p>Reading the question…</p>':''}
- ${a?.options.length?`<div class="picks">${a.options.map((o,i)=>`<button type="button" data-a="ask:${e(t.id)}:${i+1}">${e(o.label)}${o.best?'<small>Recommended</small>':''}</button>`).join('')}</div>`:''}
- <div class="acts">${btn(t.remote?'ask:'+t.id:'open:'+t.id,a?.chat?'Read it':t.turn?'Read and answer':'Pick who does it','solid')}${btn('aside:'+t.id,'Not now')}</div></article>`
+ const a=askOf(t),main=a?.question||(says(t)?.plain?says(t).text:a?.text?brief(a.text,170):'')
+ return `<article class="ask"><button type="button" class="read" data-a="${t.remote?'ask:':'open:'}${e(t.id)}"><b>${e(thingOf(t))}</b><small>${a?.at||t.at?e(ago(a?.at||t.at)):''}${t.status==='blocked'?' · Blocked':''}${a?.chat?' · Needs your words in chat':''}</small>
+ <span class="${a?.question?'q':''}">${e(main||(t.remote&&!extra.ready?'Reading the question…':a?.elsewhere&&t.turn?t.title+'. Open the task to read what is needed.':t.turn?t.title:'Pick who does it'))}</span></button><button type="button" class="later" data-a="aside:${e(t.id)}" aria-label="Not now: ${e(thingOf(t))}" title="Not now">×</button>
+ ${a?.options.length?`<div class="picks">${a.options.map((o,i)=>`<button type="button" data-a="ask:${e(t.id)}:${i+1}">${e(o.label)}${o.best?'<small>Recommended</small>':''}</button>`).join('')}</div>`:''}</article>`
 }
 const launches=()=>{
  const seen=new Map()
@@ -285,16 +303,88 @@ const launches=()=>{
   return !prs.has(pr)&&!!prs.add(pr)
  })
 }
-const passes=()=>(extra.marks||[]).filter(m=>m.what==='pass'&&taskById(m.id))
-function markRow(m){
- const t=taskById(m.id)
- return `<button type="button" class="entry mark ${m.what}" data-a="thread:${e(m.id)}:${m.seq}"><i aria-hidden="true">${m.what==='live'?'🚀':'🐾'}</i><span>${e(t.title)}<small>${m.what==='live'?'Went live':'Passed review'} · ${e(ago(m.at))}</small></span><b>›</b></button>`
+// One line for each task: the AI's own STATUS line, else the reviewed note about that same post, else the post's opening words.
+function says(t){
+ const l=extra.lines.get(t.id)
+ const line=l?.version===t.version?l:null
+ if(line?.plain)return line
+ const note=(extra.facts||[]).filter(f=>f.id===t.id&&!f.by&&f.seq&&f.seq===t.version-1)[0]
+ return note?{text:note.summary,plain:true,verdict:line?.verdict,at:note.at}:line
 }
-function news(){
- const marks=(extra.marks||[]).filter(m=>taskById(m.id)&&m.at>=boardTime-DAY).slice(0,4)
- const moved=arrivals.map(taskById).filter(t=>t&&t.status!=='done'&&!marks.some(m=>m.id===t.id))
- return '<h3 class="cap">What changed</h3><div class="list">'+marks.map(markRow).join('')+
-  moved.map(t=>row('open:'+t.id,t.title,'Now with '+role(t.turn))).join('')+catchButton()+'</div>'
+const QUIET=3
+function flag(t){
+ const v=says(t)?.verdict
+ if(t.status==='blocked')return ['bad','Blocked']
+ if(v==='hold')return ['warn','Needs fixes']
+ if(v==='pass')return ['good','Passed']
+ if(v==='live')return ['live','Live']
+ if(aside(t))return ['off','Set aside']
+ const days=t.at?Math.floor((Date.now()-t.at)/DAY):0
+ return days>=QUIET?['off','Quiet '+days+' days']:null
+}
+const SIDE={spitz:'spitz',claude_thread:'claude',claude:'claude',chatgpt_chat:'gpt',openai_worker:'gpt'}
+const side=t=>SIDE[t.turn]||'spitz'
+const withWho=t=>!t.turn?'Needs an owner':t.turn==='spitz'?'With you':'With '+role(t.turn)
+let only=''
+const things=()=>M.wall(tasks())
+// Everything shows once. A thing with every job waiting on you sits under Needs you, until you set it aside.
+const moving=()=>{const mine=new Set(decisions().map(t=>t.id));return things().filter(g=>g.list.some(t=>!mine.has(t.id)))}
+function tile(g){
+ const t=g.list[0],f=flag(t),n=g.list.length,line=says(t)?.text||(t.remote&&!extra.ready?'Reading…':t.title)
+ const sides=[...new Set(g.list.map(side))]
+ return `<button type="button" class="tile t-${side(t)} ${only&&!sides.includes(only)?'dim':''}" data-a="thing:${e(t.id)}"><span class="top"><b>${e(nameOf(g))}</b>${n>1?`<small>${n} jobs${side(t)!=='spitz'&&sides.includes('spitz')?' · <i>'+g.list.filter(t=>side(t)==='spitz').length+' yours</i>':''}</small>`:''}</span>
+ <span class="say">${e(line)}</span><span class="foot"><span>${e(!t.turn?'Needs an owner':t.turn==='spitz'?'You':role(t.turn))}${t.at?' · '+e(ago(t.at).replace(' ago','')):''}</span>${f?`<em class="${f[0]}">${e(f[1])}</em>`:''}</span></button>`
+}
+// Things finished in the last week with nothing else open under the same name.
+function finished(){
+ const open=new Set(things().map(g=>g.key))
+ return M.wall(done().filter(t=>t.at>=Date.now()-7*DAY)).filter(g=>!open.has(g.key)).slice(0,6)
+}
+function wallPanel(){
+ const over=finished(),all=moving(),n=countdown(),count=k=>all.filter(g=>g.list.some(t=>side(t)===k)).length
+ return `<div class="bar" role="group" aria-label="Show"><h2>In the works <em>${all.length}</em></h2>${[['','All',''],['claude','Claude',count('claude')],['gpt','ChatGPT',count('gpt')]].map(([k,l,c])=>`<button type="button" class="k-${k||'all'}" data-a="only:${k}" aria-pressed="${only===k}">${l}${c===''?'':` <b>${c}</b>`}</button>`).join('')}${n===null?'':'<span class="sticker">'+(n?n+(n===1?' day':' days')+' to January 11':'Launch day')+'</span>'}</div>
+ <div class="tiles ${all.length>8?'many':''}">${all.map(tile).join('')||info(tasks().length?'Everything open is waiting on you.':'Nothing open on the board.')}</div>
+ ${over.length?`<div class="done"><h3>Finished lately</h3>${over.map(g=>`<button type="button" class="tile over ${only?'dim':''}" data-a="original:${e(g.list[0].id)}" aria-label="Finished: ${e(g.list[0].title)}"><span class="top"><b>✓ ${e(nameOf(g))}</b><small>${e(ago(g.list[0].at))}</small></span></button>`).join('')}</div>`:''}`
+}
+// Launches, passed reviews, finished tasks and hand-offs in one list, newest first.
+function feedPanel(){
+ const list=[],seen=new Set()
+ const put=(id,at,what,a)=>{const t=taskById(id);if(t&&at&&!seen.has(id+what)){seen.add(id+what);list.push({t,at,what,a})}}
+ for(const m of extra.marks||[])put(m.id,m.at,m.what==='live'?'went live':'passed review','thread:'+m.id+':'+m.seq)
+ for(const t of done())put(t.id,t.at,'finished','original:'+t.id)
+ for(const p of activity?.posts||[]){
+  const t=taskById(p.id)
+  if(t&&t.status!=='done'&&p.seq===t.version-1&&!(extra.marks||[]).some(m=>m.id===p.id&&m.seq===p.seq))put(p.id,p.at,SIDE[p.who]===side(t)?'updated by '+role(p.who):'moved to '+(t.turn==='spitz'?'you':role(t.turn)),'thing:'+p.id)
+ }
+ const ICON={'went live':'🚀','passed review':'🐾',finished:'✓'}
+ list.sort((a,b)=>b.at-a.at)
+ return `<div class="bar"><h2>Just happened</h2></div><div class="news">${list.slice(0,24).map(x=>`<button type="button" data-a="${e(x.a)}"><i aria-hidden="true">${ICON[x.what]||'›'}</i><span><b>${e(thingOf(x.t))}</b> ${e(x.what)}<small>${e(ago(x.at))}</small></span></button>`).join('')||info(pending||!extra.ready?'Reading the board…':'Nothing recent on record.')}</div>
+ <div class="links">${btn('catch','Catch up')}${btn('trophies','Trophies')}${btn('mail','Star Mail')}${btn('pet','Pet the cat')}</div>`
+}
+function thingBody(g){
+ return g.list.map(t=>{
+  const x=says(t),mine=t.turn==='spitz'||!t.turn,f=flag(t)
+  return `<section class="job t-${side(t)}"><h3>${e(t.title)}</h3><p class="meta">${e(withWho(t))}${t.at?' · '+e(ago(t.at)):''}${f?' · '+e(f[1]):''} · ${e(title(t.project))}</p>${x?.text?`<p>${e(x.text)}</p>`:''}
+  <div class="acts">${t.remote?(mine?(askOf(t)?.elsewhere?'':btn('ask:'+t.id,'Read and answer','solid')):'')+btn('original:'+t.id,'Open the full task',mine&&!askOf(t)?.elsewhere?'':'solid')+btn('thread:'+t.id,'Timeline'):btn('open:'+t.id,'Open','solid')}</div></section>`
+ }).join('')
+}
+function showThing(id){
+ const g=things().find(g=>g.list.some(t=>t.id===id))
+ if(!g)return message('That is no longer open on the board.')
+ pop(nameOf(g),'<div data-thing="'+e(g.key)+'"></div>')
+ updateHTML($('content').querySelector('[data-thing]'),thingBody(g))
+ $('pop').scrollTop=0
+}
+// An open tile follows the board. It closes only when its own work is gone.
+function followThing(){
+ const box=$('pop').open&&$('content').querySelector('[data-thing]')
+ if(!box)return
+ const g=things().find(g=>g.key===box.dataset.thing)
+ if(!g){close();return message('That is no longer open on the board.')}
+ const on=document.activeElement?.dataset?.a,top=$('pop').scrollTop
+ updateHTML(box,thingBody(g))
+ if(on&&!document.activeElement?.dataset?.a)[...$('content').querySelectorAll('[data-a]')].find(b=>b.dataset.a===on)?.focus({preventScroll:true})
+ $('pop').scrollTop=top
 }
 function trophyPanel(){
  const all=launches()
@@ -308,14 +398,10 @@ function desk(){
  if(section==='mail')return mail()
  if(section==='catch')return catchPanel()
  if(section==='trophies')return trophyPanel()
- const mine=decisions(),later=waiting().filter(aside),n=countdown(),shown=allAsks?mine:mine.slice(0,3)
- return '<div class="row"><h2>'+(mine.length?'Needs you <em>'+mine.length+'</em>':'Nothing needs you')+'</h2>'+(n===null?'':'<span class="sticker">'+(n?n+(n===1?' day':' days')+' to January 11':'Launch day')+'</span>')+'</div>'+
- shown.map(askCard).join('')+(mine.length>shown.length?btn('asks','Show all '+mine.length,'full'):'')+
- (!mine.length&&partial?info('Counted from the latest 200 tasks.'):'')+
- (later.length?btn('filter:spitz','Set aside · '+later.length,'full quiet'):'')+
- news()+'<h3 class="cap">At the desks</h3><div class="list">'+['claude_thread','chatgpt_chat'].map(r=>`<button type="button" class="entry who-${r}" data-a="${r==='chatgpt_chat'?'gpt':'claude'}"><span>${role(r)}<small>${e(recent(r))}</small></span><b>${tasks().filter(t=>t.turn===r).length}</b></button>`).join('')+
- (tasks().some(t=>['openai_worker','claude'].includes(t.turn))?row('filter:Workers','Workers · '+tasks().filter(t=>['claude','openai_worker'].includes(t.turn)).length,'Reads and worker signals'):'')+
- (tasks().some(t=>t.status==='blocked')?row('filter:Blocked','Blocked · '+tasks().filter(t=>t.status==='blocked').length,'Waiting on a fix'):'')+'</div>'
+ const mine=decisions(),later=waiting().filter(aside)
+ return '<h2>'+(mine.length?'Needs you <em>'+mine.length+'</em>':'Nothing needs you')+'</h2>'+
+ '<div class="asks '+(allAsks?'all':'')+'">'+mine.map(askCard).join('')+'</div>'+(mine.length>4&&!allAsks?btn('asks','Show '+(mine.length-4)+' more','full phone'):'')+(!mine.length&&partial?info('Counted from the latest 200 tasks.'):'')+
+ (later.length?'<details class="set"><summary>Not now · '+later.length+'</summary>'+later.map(t=>`<button type="button" class="entry" data-a="unaside:${e(t.id)}"><span>${e(thingOf(t))}<small>Tap to bring it back</small></span></button>`).join('')+'</details>':'')
 }
 const KIND={decision:'Decision',build:'Build',test:'Test',document:'Document',context:'Background'}
 const factBy=k=>extra.facts?.find(f=>K.key(f)===k)
@@ -342,6 +428,8 @@ const rich=t=>e(t).replace(/https:\/\/[^\s<>"']+/g,u=>{
 function showAsk(id,choice=0){
  const t=taskById(id),a=t&&askOf(t)
  if(!t||!a)return message(extra.ready?'The question could not be read. Open the original task.':'Still reading the question. Try again in a moment.')
+ if(a.elsewhere)return pop(t.turn?'Open the task':'Needs an owner',`<small class="meta">${e(title(t.project))}</small><h3>${e(t.title)}</h3>${says(t)?.text?`<p class="lead">${e(says(t).text)}</p>`:''}
+ <p>${t.turn?'It is with you, but the newest post isn\u2019t a question. Read the full task before you answer.':'Nobody has this task yet. Open it to read the brief and pick who does it.'}</p>${btn('original:'+id,'Open the full task','gold full')}`)
  const to=a.back||'claude_thread',long=a.text.length>600
  if(a.chat)return pop('Answer in chat',`<small class="meta">${e(title(t.project))} · ${a.seq?'#'+a.seq+' from '+e(role(a.who)):'Brief'}${a.at?' · '+e(ago(a.at)):''}</small><h3>${e(t.title)}</h3>${a.question?`<p class="lead">${e(a.question)}</p>`:''}
  <p>This mentions a merge, a release, a deletion or a cost, so it can’t be answered here. Tell ${a.who==='spitz'||!a.who?'Claude or ChatGPT':e(role(a.who))} in chat.</p>
@@ -367,15 +455,15 @@ function send(data){
 }
 function archiveList(){
  const q=query().toLowerCase()
- const test=M.memoryQuery(q)
+ const test=M.memoryQuery(q),world=!q&&Number.isInteger(planet)?games()[planet]:null
  const entries=s.notes.map((a,j)=>({...a,id:'saved:'+j}))
- const matched=entries.filter(a=>q?test([a.title,a.body,notes[a.i][0],title(a.project)],[],true):a.i===node)
- const groups=projectKeys().filter(k=>q?test([title(k),k]):starFor(k)===node)
+ const matched=entries.filter(a=>q?test([a.title,a.body,notes[a.i][0],title(a.project)],[],true):world?world.about(a.title+' '+a.body):a.i===node)
+ const groups=projectKeys().filter(k=>q?test([title(k),k]):world?world.about(title(k)):starFor(k)===node)
  const fields=t=>[title(t.project),t.title,t.project,t.id]
- const match=t=>q?test([...fields(t),assignment(t)],[],true):starFor(t.project)===node
+ const match=t=>q?test([...fields(t),assignment(t)],[],true):world?world.about(t.title):starFor(t.project)===node
  const hits=tasks().filter(match)
  const history=returns().filter(r=>q?test([...fields(taskById(r.id)),role(r.from),role(r.who),mailLabel(r)],[r.ask,r.reply]):
-   node===11||match(taskById(r.id)))
+   !world&&node===11||match(taskById(r.id)))
  // A numbered post may have no matching return. Show its author and time
  // without inventing a pair or duplicating either side of a receipt.
  const posts=[]
@@ -390,9 +478,9 @@ function archiveList(){
  const closed=done().filter(match)
  // Notes first: they say what was decided. On a star, current decisions lead.
  const rank=n=>n.category==='decision'?0:1
- const found=q?K.search(extra.facts||[],q):{loose:false,list:(extra.facts||[]).filter(n=>!n.by&&K.starOf(n)===node).sort((a,b)=>rank(a)-rank(b)||K.recent(a,b)).map(n=>({n,missing:[],via:[]}))}
+ const found=q?K.search(extra.facts||[],q):{loose:false,list:(extra.facts||[]).filter(n=>!n.by&&(world?world.about(n.summary+' '+n.project.replace(/-/g,' ')):K.starOf(n)===node)).sort((a,b)=>rank(a)-rank(b)||K.recent(a,b)).map(n=>({n,missing:[],via:[]}))}
  const rest=matched.length+groups.length+hits.length+history.length+closed.length+posts.length,count=rest+found.list.length
- $('results').textContent=count+(count===1?' match':' matches')+(q?' across all stars':' on this star')+
+ $('results').textContent=count+(count===1?' match':' matches')+(q?' across everything':world?' on this planet':' on this star')+
    (extra.facts?extra.gaps?' · '+counted(extra.gaps,'note')+' left out until the source is checked':'':extra.ready?' · Notes unavailable right now':' · Loading notes…')+(activityLimit()?' · '+activityLimit():'')
  const part=(label,html)=>html?'<h3 class="cap">'+label+'</h3><div class="list">'+html+'</div>':''
  updateHTML($('cards'),part(q?(found.loose?'Closest notes':'Notes'):'What was decided here',
@@ -412,7 +500,11 @@ function galaxy(){
  if(item)return heading('Your note · '+notes[node][0],item)+info(content)+`<small class="sub">${e(memo[2])}</small>`+btn('inspire','Start an idea from this','solid full')+btn('star:'+node,'Back to this star','full')
  const list='<small class="sub" role="status" id="results"></small><div id="cards"></div>'
  if(query())return '<div class="row"><h2>Search</h2>'+btn('clear','Clear')+'</div>'+list
- return heading('Galaxy',notes[node][0])+list+sep+starSelect(node)+btn('note','＋ Save a note','full')+btn('vault','Project history','full')
+ const all=btn('galaxy','‹ All 21 games','full')
+ if(planet==='all')return heading('Galaxy','All 21 games')+`<div class="list planets">${scene.worlds.map((_,i)=>i).sort((a,b)=>!!gameTasks(b).length-!!gameTasks(a).length).map(i=>{const open=gameTasks(i),you=open.filter(t=>side(t)==='spitz').length
+  return row('game:'+i,gameName(i),!open.length?'Nothing open':counted(open.length,'open job')+' · '+(you?you+' with you':withWho(open[0])))}).join('')}</div>`+sep+starSelect(node)+btn('star:'+node,'Open this star','full')+btn('vault','Project history','full')
+ if(planet!==null)return heading('Galaxy',gameName(planet))+list+sep+all+btn('note','＋ Save a note','full')
+ return heading('Galaxy',notes[node][0])+list+sep+starSelect(node)+btn('note','＋ Save a note','full')+btn('vault','Project history','full')+all
 }
 const boardProjects=()=>[...new Set(external.map(t=>t.project))].filter(k=>/^[a-z0-9][a-z0-9-]{0,39}$/.test(k)).sort((a,b)=>title(a).localeCompare(title(b)))
 function guessProject(i){
@@ -478,44 +570,54 @@ function taskPanel(){
  btn('project:'+t.project,'Project and links','full')+btn('star:'+starFor(t.project),'View in Galaxy','full')+leasePanel(t.project)+
  (t.remote?'':info('This assignment stays on your device.'))
 }
+// Redraw a panel only when it changed, and keep its scroll and focus.
+function hold(el,html,part){
+ if(rendered.get(el)===html)return
+ const top=el.querySelector(part)?.scrollTop,on=el.contains(document.activeElement)&&document.activeElement.dataset.a
+ updateHTML(el,html)
+ if(top)el.querySelector(part).scrollTop=top
+ if(on)[...el.querySelectorAll('[data-a]')].find(b=>b.dataset.a===on)?.focus({preventScroll:true})
+}
 function render(refresh=false){
  if(!ready)return
  dirty=true
- const open=tasks(),weight=k=>Number(starFor(k)===node)*4+Number(open.some(t=>t.project===k))*2+Number(external.some(t=>t.project===k))
- const keys=projectKeys().sort((a,b)=>weight(b)-weight(a))
- const stars=notes.map(()=>0)
- for(const n of s.notes)stars[n.i]++
- for(const t of external)stars[starFor(t.project)]++
- stars[11]+=returns().length
- for(const n of extra.facts||[])if(!n.by)stars[K.starOf(n)]++
- sceneData={stars,archiveSize:(extra.facts||[]).length,trophies:launches().length,days:countdown(),counts:{mail:returns().length,claude:open.filter(t=>t.turn==='claude_thread').length,gpt:open.filter(t=>t.turn==='chatgpt_chat').length,decisions:decisions().length},
-   planets:keys.map(id=>({id,node:starFor(id),name:title(id),open:open.filter(t=>t.project===id).length}))}
- $('tabs').innerHTML=Object.keys(pages).map(k=>`<button data-a="${k}" aria-pressed="${mode===k}">${k==='office'?'Office':k==='galaxy'?'Galaxy':pages[k]}${k==='now'&&decisions().length?' · '+decisions().length:''}</button>`).join('')
+ const open=tasks()
+ sceneData={trophies:launches().length,days:countdown(),counts:{mail:returns().length,claude:open.filter(t=>t.turn==='claude_thread').length,gpt:open.filter(t=>t.turn==='chatgpt_chat').length,decisions:decisions().length},
+   games:mode==='galaxy'?scene.worlds.map((_,i)=>({name:gameName(i),you:gameTasks(i).filter(t=>side(t)==='spitz').length})):[]}
+ $('tabs').innerHTML=TABS.map(k=>`<button data-a="${k}" aria-pressed="${mode===k}">${k==='office'?'Office':k==='galaxy'?'Galaxy':pages[k]}</button>`).join('')
  $('scope').textContent=source+(partial?' · Latest 200 tasks':'')+' / '+(mode==='galaxy'?(extra.facts?extra.facts.length+' reviewed notes · ':'')+s.notes.length+' of your own':mode==='void'?counted(s.ideas.length,'idea'):tasks().length+(unavailable?' local assignments':' open assignments'))
  $('title').textContent=pages[mode]
  document.body.dataset.mode=mode;searching=mode==='galaxy'&&!!query();document.body.classList.toggle('finding',searching)
  const visual=['office','galaxy','void'].includes(mode)
  $('visual').hidden=!visual;$('tools').hidden=!visual;$('table').hidden=visual
- $('tools').innerHTML=(mode==='office'?[['gpt','ChatGPT'],['claude','Claude'],['decisions','Spitz'],['star:12','Art'],['pet','Pet the cat'],['mail','Star Mail'],['trophies','Trophies']]:mode==='galaxy'?[['star:5','Arcade'],['star:9','Checkpoint'],['star:6','Studio'],['star:3','Games'],['star:11','Handoffs']]:[['focus','New idea'],['projects','Projects']]).map(([a,t])=>btn(a,t)).join('')
- $('caption').textContent=mode==='office'?'Desk numbers are assignments, not who is online':mode==='void'?'Choose a star to open an idea':''
+ $('wall').hidden=$('feed').hidden=mode!=='office'||unavailable
+ if(unavailable){updateHTML($('wall'),'');updateHTML($('feed'),'')}
+ else if(mode==='office'){hold($('wall'),wallPanel(),'.tiles');hold($('feed'),feedPanel(),'.news')}
+ $('tools').innerHTML=(mode==='office'?[]:mode==='galaxy'?[['galaxy','All games'],['star:0','Locker'],['star:5','Arcade'],['star:9','Checkpoint'],['star:6','Studio'],['star:11','Handoffs']]:[['focus','New idea'],['projects','Projects']]).map(([a,t])=>btn(a,t)).join('')
+ $('caption').textContent=mode==='void'?'Choose a star to open an idea':''
  $('pause').textContent=paused?'▶':'Ⅱ';$('pause').setAttribute('aria-label',paused?'Resume animation':'Pause animation')
  $('table').innerHTML=mode==='projects'?projectList():mode==='now'?queue():''
  if(!(refresh&&mode==='office'&&section==='catch'&&!unavailable&&$('digestBody'))){
   $('paper').innerHTML=mode==='office'?desk():mode==='projects'?projectPanel():mode==='now'?taskPanel():mode==='galaxy'?galaxy():voidPanel()
   $('paper').scrollTop=0
  }
+ // On a phone the Galaxy is wider than the screen. It opens on the Office, and a swipe shows the rest.
+ const view=$('visual');if(mode!=='galaxy')centered=false;else if(!centered){centered=true;view.scrollLeft=(view.scrollWidth-view.clientWidth)/2}
  if($('digestBody'))updateCatch()
  if($('cards'))archiveList()
  const proj=document.querySelector('[data-kind="promote"] [name="project"]')
  if(proj)$('newtitle').hidden=!!proj.value
+ // A desk changed in another tab still follows the board. It only stops taking edits, and its links stay off.
+ if(stale)document.querySelectorAll('a').forEach(a=>a.removeAttribute('href'))
 }
 function tick(ts){
  const dt=last?Math.min(.1,(ts-last)/1000):0
+ born||=ts;if(external.length||ts-born>2500)scene.load(mode)
  if(dirty||!paused&&ts-last>=40){
   last=ts;dirty=false
   if(!paused)clock+=dt
   if(!$('visual').hidden){
-   const o={...sceneData,wait:sceneData.counts?.decisions||0,hover,pause:paused,node,saved:s.notes.length,count:s.ideas.length}
+   const o={...sceneData,wait:sceneData.counts?.decisions||0,hover,pause:paused,game:planet,count:s.ideas.length}
    if(play&&mode==='office'){
     const f=(clock-play.start)/2.3
     if(f>=1)play=null
@@ -526,13 +628,18 @@ function tick(ts){
     if(p>=1)fx=null
     else o.fx={what:fx.what,p}
    }
+   // The picture is painted at the size it is shown.
+   const art=$('art'),r=art.getBoundingClientRect(),need=Math.max(r.width/1440,r.height/900)*(window.devicePixelRatio||1)
+   const size=need>0?Math.min(1,Math.ceil(need*8)/8):1,wide=Math.round(1440*size)
+   if(art.width!==wide){art.width=wide;art.height=Math.round(900*size)}
+   o.size=size;o.plain=mode==='office'&&r.width<800 // Desk names are only drawn where they can be read.
    scene.draw(mode,clock,o)
   }
  }
  requestAnimationFrame(tick)
 }
 
-function go(view){close();$('search').value='';factLimit=8;allAsks=false;mode=view;section='home';play=null;hover='';memo=null;idea='';render()}
+function go(view,world=view==='galaxy'?'all':null){planet=world;close();$('search').value='';factLimit=8;allAsks=false;mode=view;section='home';play=null;hover='';memo=null;idea='';render()}
 function addForm(p='',defaultTitle=''){
  pop('Catch an idea',form('quick',field('Idea','title',defaultTitle.slice(0,150),150,true)+starSelect(p?s.info[p].i:node)+select('Project','project',[['','Decide later'],...Object.keys(s.info).map(k=>[k,title(k)])],p),'Save to Void'))
 }
@@ -553,8 +660,15 @@ async function handle(a){
  if(k==='original'&&(taskById(v)||extra.facts?.some(f=>f.id===v)))return window.parent.postMessage({type:'one-open',id:v,version:taskById(v)?.version||0,rev},location.origin)
  if(k==='fact')return showFact(v)
  if(k==='ask')return showAsk(v,Number(j)||0)
- if(k==='asks'){allAsks=true;return render()}
- if(k==='clear'){$('search').value='';node=5;render();return $('search').focus()}
+ if(k==='asks'){allAsks=true;return render(true)}
+ if(k==='thing')return showThing(v)
+ if(k==='only'||mode==='office'&&['gpt','claude','decisions'].includes(k)){
+  if(k==='decisions')return $('paper').querySelector('.read')?.focus()
+  const to=k==='only'?v:k
+  only=only===to?'':to;return render(true)
+ }
+ if(k==='open'&&taskById(v))return showThing(v)
+ if(k==='clear'){$('search').value='';planet='all';render();return $('search').focus()}
  if(k==='morefacts'){factLimit+=12;return archiveList()}
  if(k==='aside'||k==='unaside'){
   const x=tasks().find(x=>x.id===v)
@@ -583,7 +697,7 @@ async function handle(a){
  }
  if(k==='motion'){paused=!paused;dirty=true;$('pause').textContent=paused?'▶':'Ⅱ';$('pause').setAttribute('aria-label',paused?'Resume animation':'Pause animation');return}
  if(k==='pet'&&(unavailable||partial&&!decisions().length))return message('Decision status is unavailable.')
- if(k==='pet'){scene.pet(clock);dirty=true;if(decisions().length)return handle('decisions');return message('All clear. The cat is off duty.')}
+ if(k==='pet'){scene.pet(clock);dirty=true;if(decisions().length)return message(counted(decisions().length,'thing')+' for you. The cat is keeping watch.');return message('All clear. The cat is off duty.')}
  if(k==='hours'&&[8,24,168].includes(+v)){
   hours=+v;render()
   $('paper').querySelector('[data-a="hours:'+hours+'"]').focus({preventScroll:true})
@@ -596,7 +710,8 @@ async function handle(a){
   if(matchMedia('(max-width:830px)').matches)$('paper').scrollIntoView({block:'start'})
   return
  }
- if(k==='star'){node=Number(v);go('galaxy')}
+ if(k==='star'){node=Number(v);go('galaxy',null)}
+ if(k==='game'){node=3;go('galaxy',Number(v))}
  if(k==='saved'){
   const rec=s.notes[+v]
   node=rec.i;memo=[rec.title,rec.body,'Local memory · '+new Date(rec.time).toLocaleDateString()];return render()
@@ -660,7 +775,7 @@ async function submit(kind,d,ev){
  }
  const i=Number(d.node),t=pick()
  if(kind==='memory'){
-  await commit(x=>M.remember(x,'',d.title,d.body,i));node=i;go('galaxy');return
+  await commit(x=>M.remember(x,'',d.title,d.body,i));node=i;go('galaxy',null);return
  }
  if(kind==='idea'||kind==='quick'){
   await commit(x=>{opened=M.add(x,d.title,i,d.project||'')})
@@ -703,7 +818,7 @@ document.addEventListener('change',ev=>{
   focusProject=ev.target.value;render()
   $('paper').querySelector('[name="digestProject"]')?.focus({preventScroll:true})
  }
- if(ev.target.name==='node'&&ev.target.closest('#paper')&&mode==='galaxy'){node=+ev.target.value;render()}
+ if(ev.target.name==='node'&&ev.target.closest('#paper')&&mode==='galaxy'){node=+ev.target.value;planet=null;render()}
  if(ev.target.name==='project'&&ev.target.closest('[data-kind="promote"]'))$('newtitle').hidden=!!ev.target.value
 })
 // On a short screen the room fills its frame and the sky is trimmed, so undo the same scaling here.
@@ -713,8 +828,8 @@ function at(ev){
  // object-position in theme.css: centered across, and .3 down when the room is trimmed.
  return scene.find((ev.clientX-r.left-r.width/2)/k+720,(ev.clientY-r.top-(r.height-900*k)*(fit==='cover'?.3:.5))/k)
 }
-canvas.addEventListener('pointermove',ev=>{hover=at(ev)||'';canvas.style.cursor=hover?'pointer':'default';dirty=true})
-canvas.addEventListener('pointerleave',()=>{hover='';dirty=true})
+canvas.addEventListener('pointermove',ev=>{const on=at(ev)||'';if(on===hover)return;hover=on;canvas.style.cursor=on?'pointer':'default';dirty=true})
+canvas.addEventListener('pointerleave',()=>{if(!hover)return;hover='';canvas.style.cursor='default';dirty=true})
 canvas.addEventListener('click',safe(ev=>handle(at(ev))))
 // Only volatile, normalized rows enter the view. Local content remains account-scoped.
 function receive(d){
@@ -722,7 +837,7 @@ function receive(d){
  rev=d.rev
  try{external=M.board(d.rows);unavailable=false}
  catch{external=[];unavailable=true}
- if(unavailable){vault.invalidate();extra=blank();shownExtra='';sending?.done({error:'The board connection dropped. Refresh before trying again.'})}
+ if(unavailable){vault.invalidate();extra=blank();shownExtra='';scene.forget();sending?.done({error:'The board connection dropped. Refresh before trying again.'})}
  else vault.sync(before,external)
  activity=unavailable?null:d.activity
  pending=!!d.pending
@@ -735,6 +850,7 @@ function receive(d){
   seenFeed=true;lastReturn=Math.max(lastReturn,r?.at||0)
  }
  if(unavailable){play=null;close()}
+ followThing()
  const thread=$('content').querySelector('[data-thread]')
  if($('pop').open&&thread){
   const t=taskById(thread.dataset.thread)
@@ -774,14 +890,13 @@ function receive(d){
  const warning=$('warning')
  warning.hidden=!unavailable
  warning.textContent=unavailable?'Board unavailable. Only local items are shown.':''
- if(d.view==='galaxy'||d.view==='office'){mode=d.view;if(mode==='galaxy')node=5}
+ if(d.view==='galaxy'||d.view==='office'){mode=d.view;planet='all'}
  if(d.focus){
   const t=external.find(t=>t.id===d.focus)
   if(t&&t.status!=='done'){taskId=t.id;filter='All';mode='now'}
   else if(t){mode='projects';current=t.project}
  }
- if(!$('vault')&&!$('content').querySelector('[data-ask],[data-fact]')&&old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
- if(stale){document.querySelectorAll('a').forEach(a=>a.removeAttribute('href'));return}
+ if(!$('vault')&&!$('content').querySelector('[data-ask],[data-fact],[data-thing]')&&old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
  if(was===unavailable&&prior===JSON.stringify([external,activity,pending])&&!d.view&&!d.focus&&mode!=='office'){
   $('scope').textContent=source+$('scope').textContent.slice($('scope').textContent.indexOf(' / '))
   return
@@ -820,11 +935,11 @@ function repaint(d,old){
 let shownExtra=''
 function receiveExtra(d){
  if(unavailable||!ready)return
- extra={facts:Array.isArray(d.facts)?K.link(d.facts):null,asks:new Map((d.asks||[]).map(a=>[a.id,a])),marks:Array.isArray(d.marks)?d.marks:null,gaps:Number(d.gaps)||0,ready:true}
+ extra={facts:Array.isArray(d.facts)?K.link(d.facts):null,asks:new Map((d.asks||[]).map(a=>[a.id,a])),lines:new Map((d.lines||[]).map(l=>[l.id,l])),marks:Array.isArray(d.marks)?d.marks:null,gaps:Number(d.gaps)||0,ready:true}
  react()
- const raw=JSON.stringify([d.facts,d.asks,d.marks,d.gaps])
+ const raw=JSON.stringify([d.facts,d.asks,d.lines,d.marks,d.gaps])
  if(raw===shownExtra)return
- shownExtra=raw;repaint({},pick())
+ shownExtra=raw;repaint({},pick());followThing()
 }
 // The room celebrates only what is new since this device last looked, and never a backlog.
 function react(){

@@ -70,15 +70,28 @@ test('the whole post, its title and anything added after it are checked, and fre
  }
  for(const body of NO)await go(world(),body)
  let w=world();rows(w)[0].title='Delete old builds';await go(w)
- w=world();w.t.studio_messages.push({task_id:id(1),seq:3,author:'chatgpt_chat',kind:'note',body:'This also deletes the save.',set_turn:null,created_at:at(5)});rows(w)[0].version=4;await go(w)
- // The hand-off is further back than the posts read: all of those are checked.
- w=world();for(let s=3;s<14;s++)w.t.studio_messages.push({task_id:id(1),seq:s,author:'claude_thread',kind:'note',body:s===7?'Then we deploy.':'Fine.',set_turn:null,created_at:at(s+3)});rows(w)[0].version=14;await go(w)
- // Out of reach: the hand-off itself was not read, so nothing here can say what an answer would approve.
- w=world();for(let s=3;s<14;s++)w.t.studio_messages.push({task_id:id(1),seq:s,author:'claude_thread',kind:'note',body:'Fine.',set_turn:null,created_at:at(s+3)});rows(w)[0].version=14;await go(w)
- // The brief was the question, and a note came after it.
- w=world();rows(w)[0].brief='Delete old builds?';w.t.studio_messages=w.t.studio_messages.filter(m=>m.task_id!==id(1));w.t.studio_messages.push({task_id:id(1),seq:1,author:'claude_thread',kind:'note',body:'Ready when you are.',set_turn:null,created_at:at(2)});rows(w)[0].version=2;await go(w)
- w=world();rows(w)[1].brief='Merge the branches';const b=(await w.desk.read(rows(w))).asks.find(a=>a.id===id(2));A.equal(b.chat,true)
- w=world();const ok=(await w.desk.read(rows(w))).asks;A.deepEqual(ok.map(a=>a.chat),[false,false],'an ordinary question still gets its buttons')
+ // A post that only hands the turn over has to be the newest one. Otherwise nothing here can be answered: see the next test.
+ w=world();const ok=(await w.desk.read(rows(w))).asks;A.deepEqual(ok.map(a=>[a.chat,a.elsewhere]),[[false,false],[false,true]],'an ordinary question still gets its buttons')
+})
+test('a brief or an older post never reaches the Office, and neither can be answered there',async()=>{
+ const note=(w,seq,more)=>{w.t.studio_messages.push({task_id:id(1),seq,author:'claude_thread',kind:'note',body:'STATUS: Newer words.',set_turn:null,created_at:at(9),...more});rows(w)[0].version=seq+1}
+ const cases=[w=>{},w=>note(w,3),w=>note(w,3,{author:'spitz',body:'Thinking about it.'}),w=>{for(let i=3;i<14;i++)note(w,i)},w=>{w.t.studio_messages=[];for(const t of rows(w))t.version=1}]
+ for(const [i,change] of cases.entries()){
+  const w=world();change(w);const x=await w.desk.read(rows(w)),all=JSON.stringify(x)
+  A.doesNotMatch(all,/BRIEF|Secret words|R9 is live/,'case '+i);if(i)A.doesNotMatch(all,/Which song|Neon Start|Hot Wire/,'case '+i)
+  A.ok(!w.log.some(l=>/^studio_tasks:.*brief/.test(l)),'the brief is not even read')
+  for(const a of x.asks.filter(a=>i||a.id===id(2))){
+   A.deepEqual([a.elsewhere,a.text,a.question,a.options,a.back,a.seq],[true,'','',[],null,0],'case '+i)
+   await A.rejects(w.desk.answer(rows(w).find(t=>t.id===a.id),{seq:0,text:'Yes',to:'claude_thread'}),/Open the full task/)
+  }
+  A.equal(w.sent.length,0)
+ }
+ // A task nobody owns takes no answer here, even when its newest post asks one.
+ const free=world();rows(free)[0].turn=null;free.t.studio_messages[1].set_turn=null;const f=(await free.desk.read(rows(free))).asks[0]
+ A.deepEqual([f.elsewhere,f.options,f.text],[true,[],''])
+ const moved=world();await moved.desk.read(rows(moved));for(const [w,t] of [[free,rows(free)[0]],[moved,{...rows(moved)[0],turn:null}]]){await A.rejects(w.desk.answer(t,{seq:2,pick:'Neon Start',text:'',to:'claude_thread'}));A.equal(w.sent.length,0)}
+ // A newer post that asks again is the question, even though the turn did not move.
+ const w=world();note(w,3,{body:'ASK SPITZ: Louder?\nOPTION: Yes\nOPTION: No'});A.deepEqual((await w.desk.read(rows(w))).asks[0].question,'Louder?')
 })
 test('the board is lost: nothing read before it comes back, even from a read still running',async()=>{
  const w=world();await w.desk.read(rows(w));w.desk.reset();A.ok(!w.desk.known(id(3)))
@@ -94,23 +107,71 @@ test('only a verdict that leads a review counts as passed, and only a plain stat
  A.equal(is('report','R13 is live. Spitz wrote it.'),'live')
  for(const b of ['Nothing is live yet.','It is not live.','When this is live, tell me.','Ready for review. The old one is live.'])A.equal(is('note',b),null,b)
  A.equal(is('review','R13 is live.'),null)
+ // Said outright, or no label at all.
+ for(const b of ['Previous PASS is revoked. Changes required.','PASS is revoked.','PASS once the fix lands.','PASS?','PASS. Correction: changes required.','Earlier PASS stands down','PASS if the hash matches','The PASS was withdrawn.','PASS on code. HOLD on speed.','CLEAR of blockers when merged'])A.equal(is('review',b),null,b)
+ A.equal(is('review','STATUS: The tiles are ready.\nPASS r3. 73 tests, 0 failed.'),'pass');A.equal(is('review','STATUS: PASS on everything?\nStill reading.'),null)
+ for(const b of ['Is live scoring ready?','R9 is live scoring.','R9 is live?','R9 is live in the test copy.','R9 went live. It was reverted an hour later.','R9 should now live on.','R9 will be now live.','What went live.','Was it now live.'])A.equal(is('report',b),null,b)
+ for(const b of ['STATUS: The new Office is live.\nDetails.','R9 went live at 1:10 PM.','R9 is now live on the site.'])A.equal(is('report',b),'live',b)
+ const v=b=>D.gist({kind:'review',body:b}).verdict
+ for(const b of ['HOLD r19 abc.','STATUS: Three problems.\nHOLD r19.','HOLD. The earlier PASS is revoked.'])A.equal(v(b),'hold',b)
+ A.equal(v('STATUS: HOLD. Two problems left.\nDetails follow.'),'hold');A.equal(v('STATUS: PASS.\nNo open findings.'),'pass')
+ for(const b of ['STATUS: PASS.\nHOLD r19.','STATUS: HOLD.\nPASS r19.','STATUS: PASS?\nPASS r19.','STATUS: PASS.\nCorrection: that is withdrawn.'])A.equal(v(b),null,b)
+ const row=(kind,body)=>{const x=D.gist({kind,body});return [x.text,x.verdict]}
+ A.deepEqual(row('report','STATUS: R21 is private only.\nR20 is live.'),['R21 is private only.',null]);A.deepEqual(row('review','STATUS: R21 did not pass.\nPASS r20.'),['R21 did not pass.',null])
+ A.deepEqual(row('review','STATUS: The new room is good.\nPRIVATE PASS r21.'),['The new room is good.','pass'])
+ // Bad news on either side of a verdict or a launch takes the label away.
+ for(const b of ['STATUS: This build is not live.\nR20 is live.','STATUS: R20 is live.\nThis build is not live.','R20 is live. It is not live for students.','STATUS: R20 is live.\nThe page is blank.','STATUS: The release failed.\nR20 is live.','R20 is live. It was rolled back.'])A.equal(is('report',b),null,b)
+ for(const b of ['STATUS: Changes required.\nPASS r20.','STATUS: PASS r20.\nChanges required.','STATUS: Testing failed.\nPASS r20.','STATUS: Two problems found.\nPASS r20.','STATUS: Withdrawn.\nPASS r20.','PASS r20. The page is blank.'])A.equal(is('review',b),null,b)
+ for(const b of ['PASS r20. 74 tests, 0 failed.','STATUS: No problems found.\nPASS r20.','PASS r20. No open findings.'])A.equal(is('review',b),'pass',b)
+ A.equal(is('report','STATUS: R20 is live.\nNo failures.'),'live')
+ for(const b of ['HOLD lifted.','No HOLD here.','Closes the HOLD from last week.','HOLD?'])A.equal(v(b),null,b)
 })
-test('reads the questions waiting on Spitz, and no other post text leaves the dashboard',async()=>{
+test('reads the questions waiting on Spitz, and only the newest post of an open task leaves the dashboard, shortened',async()=>{
  const w=world(),x=await w.desk.read(rows(w))
- A.deepEqual(x.asks.map(a=>[a.id[0],a.seq,a.who,a.back,a.options.length]),[['1',2,'claude_thread','claude_thread',2],['2',0,'spitz',null,0]])
- A.equal(x.asks[1].text,'BRIEF TWO')
+ A.deepEqual(x.asks.map(a=>[a.id[0],a.seq,a.who,a.back,a.options.length]),[['1',2,'claude_thread','claude_thread',2],['2',0,'',null,0]])
+ A.deepEqual([x.asks[1].text,x.asks[1].elsewhere],['',true])
  A.deepEqual(x.marks.map(m=>[m.seq,m.what]),[[2,'live'],[1,'pass']])
- A.doesNotMatch(JSON.stringify(x),/Secret words|PRIVATE BRIEF|Nothing is live/)
+ A.doesNotMatch(JSON.stringify(x),/Secret words|BRIEF|R9 is live/)
+ A.deepEqual(x.lines.map(l=>[l.id[0],l.seq,l.who,l.text]),[['1',2,'claude_thread','Two ready. ASK SPITZ: Which song first?'],['3',3,'chatgpt_chat','Nothing is live yet.']])
  A.deepEqual(x.facts.map(f=>[f.seq,f.at!==null]),[[1,true],[2,true],[1,true]])
  A.ok(w.desk.known(id(3)));A.ok(!w.desk.known(id(8)))
  A.equal(w.sent.length,0)
 })
+test('a tile line is the STATUS line, or the opening words without links and checksums',()=>{
+ const g=(kind,body)=>{const x=D.gist({kind,body});return [x.text,x.plain,x.verdict]}
+ A.deepEqual(g('report','Long numbers\n**STATUS:** The rewards are back for review.\nMore'),['The rewards are back for review.',true,null])
+ A.deepEqual(g('review','STATUS: Two problems left.\nHOLD on both.'),['Two problems left.',true,'hold'])
+ A.deepEqual(g('review','Build 12ab34c · PRIVATE PASS for #45. See https://x.example/a (5,950,893 B, SHA-256 12ab34cd56ef78ab12)'),['Build · PRIVATE PASS for #45. See',false,'pass'])
+ A.equal(g('note','x'.repeat(900))[0].length,240);A.deepEqual(g('note',''),['',false,null])
+ A.equal(g('note','STATUS: <img src=x>\u202e ok')[0],'<img src=x> ok')
+ for(const u of ['https://x.example/a?b=c','HTTPS://X.example/a','www.x.example','x.example/a/b','ftp://x.example/a','[here](https://x.example/a)','<https://x.example/a>','me@x.example'])for(const lead of ['STATUS: ','']){
+  const t=g('note',lead+'The build is at '+u+' for review.')[0];A.match(t,/^The build is at.* for review\.$/,u);A.doesNotMatch(t,/x\.example|:\/\//i,u)
+ }
+ A.equal(g('note','STATUS: https://x.example/a\nThe build is ready for review by the other side.')[0],'The build is ready for review by the other side.')
+ A.equal(g('note','STATUS: Open spitz.dev to see it.')[0],'Open spitz.dev to see it.')
+})
+test('status lines are read once per version, and one failed read leaves the rest',async()=>{
+ const w=world(),n=()=>w.log.filter(x=>x==='studio_messages:seq,author,kind,body,created_at').length
+ await w.desk.read(rows(w));A.equal(n(),2);await w.desk.read(rows(w));A.equal(n(),2)
+ A.deepEqual((await w.desk.read(rows(w).map(t=>({...t,version:t.version+1})))).lines,[],'a post that has not arrived is not guessed')
+ w.desk.reset();w.state.fail='studio_messages';A.deepEqual((await w.desk.read(rows(w))).lines,[])
+})
+test('five tasks about one thing share a tile, and names lose their version numbers',()=>{
+ const M=require('../office/model.js'),n=M.thing
+ A.deepEqual(['Lockers private queue • v8 → next','Lockers v3 • sign-in','Lockers UI v1 • cards'].map(n),['Lockers','Lockers','Lockers'])
+ A.deepEqual([n('JAN 11 • Launch board, ownership and more'),n('Review: score log fix (file.js), private'),n('Pinball V10 • Take over'),n('Automated speed testing for every game'),n('•'),n('private')],['Launch board','Score log fix','Pinball','Automated speed testing','Untitled task','Private'])
+ for(const [t,want] of [['(Private) Tile Game','Tile Game'],[',Test','Test'],['(Private)','Private'],['',null],['   ',null],['()',null],['(,)',null],['🎵',null],[':',null],[undefined,null],['émile v2','Émile'],['• ,(',null]])A.equal(n(t),want||'Untitled task',String(t))
+ const w=M.wall([{title:'Lockers v1',at:1},{title:'Pinball',at:5},{title:'Lockers v2',at:9},{title:'Old one'}])
+ A.deepEqual(w.map(g=>[g.name,g.list.length]),[['Lockers',2],['Pinball',1],['Old one',1]]);A.equal(w[0].list[0].at,9)
+ const two=M.wall([{title:'Music',project:'a',at:2},{title:'Music v2',project:'b',at:1},{title:'Music v3',project:'a',at:3},{title:'Solo',project:'a',at:0}])
+ A.deepEqual(two.map(g=>[g.key,g.name,g.twin,g.list.length]),[['a/music','Music',true,2],['b/music','Music',true,1],['a/solo','Solo',false,1]])
+})
 test('a question is read once per version, and a task that moved on is left out until the board catches up',async()=>{
  const w=world();await w.desk.read(rows(w));const n=w.log.length
- await w.desk.read(rows(w));A.ok(!w.log.slice(n).some(l=>/brief|set_turn/.test(l)))
+ await w.desk.read(rows(w));A.ok(!w.log.slice(n).some(l=>/title,version$|set_turn/.test(l)))
  w.t.studio_messages.push({task_id:id(1),seq:3,author:'claude_thread',kind:'note',body:'More',set_turn:null,created_at:at(9)})
  w.t.studio_tasks=rows(w).map(r=>r.id===id(1)?{...r,version:4}:r);const later=rows(w)
- A.equal((await w.desk.read(later)).asks[0].text,ASK,'a plain note later on does not hide the question')
+ A.equal((await w.desk.read(later)).asks[0].elsewhere,true,'a note after the question sends Spitz to the full task')
  A.equal((await world().desk.read([{...rows(w)[0],version:9}])).asks.length,0)
 })
 test('each part can fail alone, and a failed read is never an empty list',async()=>{
@@ -231,7 +292,7 @@ test('the dashboard only passes on what still matches the board it shows',async(
  A.deepEqual([last().asks.map(a=>a.id),last().facts],[[id(2)],[]])
  // A board that moves during a read is read again.
  gate=new Promise(r=>open=r);rows(w)[0].title='New title';sync(board());await tick()
- rows(w)[0].version=2;w.t.studio_messages.push({task_id:id(2),seq:1,author:'claude_thread',kind:'question',body:'Second question',set_turn:'spitz',created_at:at(9)});sync(board());await tick()
+ Object.assign(rows(w)[0],{version:2,turn:'spitz'});w.t.studio_messages.push({task_id:id(2),seq:1,author:'claude_thread',kind:'question',body:'Second question',set_turn:'spitz',created_at:at(9)});sync(board());await tick()
  open();gate=null;await tick();A.equal(last().asks[0]?.text,'Second question')
 })
 function bridge(){

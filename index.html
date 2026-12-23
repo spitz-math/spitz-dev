@@ -293,6 +293,10 @@ async function start() {
   if (!session) return signIn()
   draftUser = session.user.id
   await detectScheme(); shell(); await load(); await openRoute()
+  // The Office is the front page. Closing it, or arriving with a link to something else, stays on the dashboard.
+  let closed = false
+  try { closed = sessionStorage.getItem('office-closed') === '1' } catch {}
+  if (!location.hash && !closed) pushStudio.show?.()
   setInterval(() => { if (!document.hidden && !busy) load() }, 20000)
   // while ChatGPT is mid-step, refresh the open view every 5 seconds so progress shows as it happens
   setInterval(() => { if (document.hidden || busy || !(nowLive || drawerLive)) return; if (openId) renderTask(openId, true); if (view === 'now') renderBoard() }, 5000)

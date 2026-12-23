@@ -32,10 +32,10 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
  let frame=null,snapshot=null,opened=false,focus='',view='',rev=0,at=0,disabled=false,expiry
  const shell=document.createElement('dialog')
  shell.setAttribute('aria-label','Spitz Studio')
- shell.style.cssText='background:#0b0c14;color:#f2f0f8;border:1px solid #35394a;border-radius:12px;width:98vw;height:97dvh;padding:0;max-width:1600px;max-height:97dvh;overflow:hidden'
+ shell.style.cssText='background:#0b0c14;color:#f2f0f8;border:1px solid #35394a;border-radius:12px;width:98vw;height:97dvh;padding:0;max-width:none;max-height:97dvh;overflow:hidden'
  const back=document.createElement('button')
  back.textContent='‹ Return to dashboard'
- back.style.cssText='background:#161822;color:#d4dcf4;height:42px;width:100%;border:0;border-bottom:1px solid #35394a;font:600 14px "JetBrains Mono",monospace;cursor:pointer'
+ back.style.cssText='background:#161822;color:#d4dcf4;height:34px;width:100%;border:0;border-bottom:1px solid #35394a;font:600 14px "JetBrains Mono",monospace;cursor:pointer'
  back.onclick=()=>shell.close()
  shell.append(back);document.body.append(shell)
  let memoryJob=0,memoryProject=''
@@ -59,9 +59,10 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   // read at this version of their task or later. The rest waits for the next read.
   const now=new Map(snapshot.map(t=>[t.id,t]))
   const asks=(extra.asks||[]).filter(a=>{const t=now.get(a.id);return t&&t.version===a.version&&t.status!=='done'&&(!t.turn||t.turn==='spitz')})
+  const lines=(extra.lines||[]).filter(l=>{const t=now.get(l.id);return t&&t.version===l.version&&t.status!=='done'})
   const marks=extra.marks&&extra.marks.filter(m=>now.has(m.id))
   const facts=extra.facts&&extra.facts.filter(f=>!now.has(f.id)||f.version>=now.get(f.id).version)
-  frame.contentWindow.postMessage({type:'one-extra',user:account,asks,marks,facts,gaps:(extra.gaps||0)+(facts?extra.facts.length-facts.length:0)},host)
+  frame.contentWindow.postMessage({type:'one-extra',user:account,asks,lines,marks,facts,gaps:(extra.gaps||0)+(facts?extra.facts.length-facts.length:0)},host)
  }
  async function readExtra(){
   if(!desk||!opened||!shell.open||!snapshot||disabled||extraBusy)return
@@ -87,7 +88,7 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   try{
    if(d.type==='one-answer'){
     const t=snapshot.find(x=>x.id===d.id)
-    if(!t||t.version!==d.version||t.status==='done'||t.turn&&t.turn!=='spitz')throw Error('The task changed first, so nothing was sent. Read it again.')
+    if(!t||t.version!==d.version||t.status==='done'||t.turn!=='spitz')throw Error('The task changed first, so nothing was sent. Read it again.')
     await desk.answer(t,d);reply({ok:true})
    }else reply({ok:true,...await desk.create(d)})
   }catch(err){reply({error:err?.message||'Not sent. Try again.',taken:!!err?.taken})}
@@ -119,11 +120,11 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   focus=id;view=page;opened=false
   frame=document.createElement('iframe')
   frame.title='Spitz Studio'
-  frame.style.cssText='border:0;display:block;width:100%;height:calc(100% - 42px)'
+  frame.style.cssText='border:0;display:block;width:100%;height:calc(100% - 34px)'
   frame.src='./studio-office-02.html'
   shell.append(frame);shell.showModal()
  }
- shell.onclose=()=>{if(shell.open)return;generation++;pending=false;activity=null;extraJob++;extraBusy=false;extra=null;extraFresh=true;desk?.reset();frame?.remove();frame=null;opened=false;focus=''}
+ shell.onclose=()=>{if(shell.open)return;try{sessionStorage.setItem('office-closed','1')}catch{}generation++;pending=false;activity=null;extraJob++;extraBusy=false;extra=null;extraFresh=true;desk?.reset();frame?.remove();frame=null;opened=false;focus=''}
  window.addEventListener('message',ev=>{
   if(disabled||!frame||!shell.open||ev.origin!==host||ev.source!==frame.contentWindow)return
   if(ev.data?.type==='one-memory-read')void readProject(ev.data)
@@ -141,6 +142,8 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
     shell.close();openOriginal(ev.data.id)
   }
  })
+ // Back, or any link that moves the dashboard, shows the place it went to instead of moving it out of sight.
+ window.addEventListener('hashchange',()=>{if(shell.open)shell.close()})
  button.onclick=()=>open()
  if(galaxy)galaxy.onclick=()=>open('','galaxy')
  document.addEventListener('click',ev=>{
@@ -163,6 +166,7 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   if(!snapshot){extraJob++;extraBusy=false;extra=null;desk?.reset()}
   enrich();send();sendExtra();void readExtra();return !!snapshot
  }
+ sync.show=()=>open()
  sync.dispose=()=>{
   disabled=true;extraJob++;extra=null;desk?.reset();generation++;pending=false;activity=null;clearTimeout(expiry);snapshot=null;frame?.remove();frame=null
   if(shell.open)shell.close()

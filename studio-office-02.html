@@ -6,14 +6,14 @@
 <link rel="stylesheet" href="office/theme.css"></head><body>
 <header><div class="brand"><svg aria-hidden="true" viewBox="0 0 40 40" width="28" height="28"><path fill="#ff892e" d="M17 3Q18 20 34 21Q18 22 17 39Q16 22 0 21Q16 20 17 3"/><path fill="#ffe2aa" d="M33 0Q33 8 40 8Q33 9 33 16Q32 9 25 8Q32 8 33 0"/></svg>spitz<b>.dev</b></div>
 <nav id="tabs" aria-label="Views"></nav>
+<h1 id="title" class="sr">The Office</h1>
+<div class="find"><input id="search" type="search" maxlength="160" autocomplete="off" enterkeyhint="search" aria-label="Search everything" placeholder="Search everything">
+<button data-a="quick" class="gold">＋ Idea</button></div>
 <div class="right"><button id="sound" data-a="radio">♫ Radio off</button><button class="mini" id="pause" data-a="motion" aria-label="Pause animation">Ⅱ</button></div></header>
 <main><div role="status" hidden id="warning"></div>
-<div class="heading"><h1 id="title">The Office</h1>
-<input id="search" type="search" maxlength="160" autocomplete="off" enterkeyhint="search" aria-label="Search everything" placeholder="Search everything">
-<button data-a="quick" class="gold">＋ Idea</button><div class="scope" id="scope"></div></div>
 <div class="workspace"><div class="left"><div id="visual"><canvas width="1440" height="900" id="art" aria-label="Interactive illustration. Equivalent controls follow."></canvas><div id="caption"></div></div><div id="tools"></div><div id="table"></div></div>
-<aside><div id="paper"></div></aside></div>
-<footer><span id="storage">Opening local desk…</span><button data-a="help">How it works</button></footer></main>
+<aside><div id="paper"></div></aside><section id="wall" aria-label="Everything we are making"></section><section id="feed" aria-label="What just happened"></section></div>
+<footer><span id="scope"></span><span id="storage">Opening local desk…</span><button data-a="help">How it works</button></footer></main>
 <dialog id="pop" aria-labelledby="popTitle"><div class="row"><h2 id="popTitle"></h2><button data-a="close" class="mini" aria-label="Close">×</button></div><div id="content"></div></dialog>
 <div id="toast" role="status" hidden></div>
 <audio id="music" loop preload="none" src="office/radio.mp3"></audio>

@@ -162,15 +162,15 @@ test('Markdown exports literal reviewed text and navigable decision links only',
  A.match(md,/Replaces \[\[#Record 3\]\]/)
  A.doesNotMatch(md,/DO NOT COPY|PR #490/)
 })
-test('the Galaxy opens the vault, sanitize output and clear on lost board access',async()=>{
- const events={},sent=[],els={}
+function desk(extra={}){
+ const events={},sent=[],els={};let forgot=0
  function el(id){return els[id]??={id,innerHTML:'',value:'',dataset:{},setAttribute(){},focus(){},contains(){return false},querySelector(){return null},addEventListener(){},showModal(){this.open=true},close(){this.open=false}}}
  const bind=(k,f)=>(events[k]??=[]).push(f)
  const ctx={location:{origin:'https://studio.invalid',protocol:'https:'},parent:{postMessage:o=>sent.push(o)},
-  studioScene:()=>({projects:Array.from({length:14},(_,i)=>['Star '+i])}),matchMedia:()=>({matches:true}),requestAnimationFrame(){},setTimeout(){},clearTimeout(){},
+  studioScene:()=>({projects:Array.from({length:14},(_,i)=>['Star '+i]),worlds:Array.from({length:21},(_,i)=>[0,0,'Planet '+i,1]),forget(){forgot++}}),matchMedia:()=>({matches:true}),requestAnimationFrame(){},setTimeout(){},clearTimeout(){},
   addEventListener:bind,document:{getElementById:id=>['cards','digestBody','vault','vaultContent'].includes(id)&&!Object.values(els).some(x=>x.innerHTML.includes('id="'+id+'"'))?null:el(id),
   body:{dataset:{},classList:{toggle(){}}},querySelector:()=>null,querySelectorAll:()=>[],activeElement:el('none'),addEventListener:bind}}
- ctx.window=ctx
+ Object.assign(ctx,extra);ctx.window=ctx
  vm.createContext(ctx)
  const html=fs.readFileSync(require.resolve('../studio-office-02.html'),'utf8')
  for(const m of html.matchAll(/<script src="(office\/[a-z]+\.js)"/g)){
@@ -181,7 +181,11 @@ test('the Galaxy opens the vault, sanitize output and clear on lost board access
  const emit=async(k,v)=>{for(const f of events[k])await f(v)}
  const send=d=>emit('message',{data:{type:'one-board',rev:1,user,at:Date.now(),rows:[job()],...d},origin:ctx.location.origin,source:ctx.parent})
  const click=(key,value)=>emit('click',{target:{closest:q=>q==='[data-'+key+']'?{dataset:{[key]:value}}:null}})
- await send({});A.match(el('paper').innerHTML,/At the desks/)
+ return {el,sent,send,click,ctx,forgotten:()=>forgot}
+}
+test('the Galaxy opens the vault, sanitize output and clear on lost board access',async()=>{
+ const {el,sent,send,click}=desk()
+ await send({});A.match(el('paper').innerHTML,/needs you/i);A.match(el('wall').innerHTML,/In the works/)
  await click('a','galaxy');A.match(el('paper').innerHTML,/data-a="vault"/)
  await click('a','vault');el('vaultKey').value='studio';el('vaultFilter').value='all';await click('v','load')
  A.equal(sent.at(-1).type,'one-memory-read')
@@ -242,5 +246,28 @@ test('archive and reader agree on invisible-only summaries',()=>{
   A.throws(()=>M.assemble('studio',[job()],log,[fact(1,s)]))
   const text=s+'Reviewed detail'+s
   A.equal(M.pack(M.assemble('studio',[job()],log,[fact(1,text)])).records[0].summary,text)
+ }
+})
+test('names that cannot be read leave the public names on the planets',async()=>{
+ const {el,send,click,ctx}=desk()
+ vm.runInContext('{const real=OneModel.games;OneModel.games=rows=>{if(rows.length)throw Error("bad title");return real(rows)}}',ctx)
+ await send({rows:[{...job(),title:'Moon Base Pinball v2 \u2022 tuning'}]});await click('a','galaxy')
+ A.match(el('paper').innerHTML,/Planet 12/);A.doesNotMatch(el('paper').innerHTML,/Moon Base/)
+})
+test('a desk changed in another tab still drops board text when the board or a row is lost',async()=>{
+ const later=(q,result)=>(queueMicrotask(()=>q.onsuccess?.()),Object.assign(q,{result}))
+ const db={transaction(){const tx={objectStore:()=>({get:()=>later({}),put(){}})};setImmediate(()=>tx.oncomplete?.());return tx}}
+ const pinball={...job(),turn:'spitz',title:'Moon Base Pinball v2 \u2022 tuning'}
+ const rook={...job('r'),turn:'spitz',title:'Rook & Ruin v4 \u2022 tests'}
+ for(const rows of [null,[],[rook]])for(const locked of [true,false]){
+  let tab
+  const {el,send,click,forgotten}=desk({indexedDB:{open:()=>later({},db)},BroadcastChannel:class{constructor(){tab=this}postMessage(){}}})
+  await send({rows:[pinball]});await click('a','galaxy');await click('a','game:12')
+  A.match(el('paper').innerHTML,/Moon Base Pinball/)
+  if(locked)tab.onmessage({data:{key:'board:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',rev:99}})
+  await send({rev:2,rows})
+  A.doesNotMatch(el('paper').innerHTML+el('cards').innerHTML+el('scope').textContent,/Moon Base/)
+  A.match(el('paper').innerHTML,/<h2>Planet 12<\/h2>/)
+  if(!rows)A.ok(forgotten()>0)
  }
 })

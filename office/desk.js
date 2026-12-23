@@ -34,16 +34,56 @@ function parseAsk(body){
  const chat=chatOnly(body)
  return {question,options:chat||options.length<2?[]:options,chat}
 }
-// The verdict has to lead the post. A post that also says HOLD near the top is not a pass.
-function signal(m){
- const head=clean(m.body).replace(/\s+/g,' ').trim().slice(0,140)
+// A label has to be said outright. A question, a condition, an old verdict or a mixed one gets no label.
+const DOUBT=/\?|\b(not|never|nothing|none|cannot|if|unless|until|once|when|before|after|will|would|could|should|can|may|might|must|pending|conditional\w*|provisional\w*|expected|almost|nearly|soon|previous\w*|prior|earlier|former\w*|old|no longer|no (pass|clear|hold))\b|n[\u2019']t\b/i
+const UNDONE=/\b(revok\w+|withdr[ae]w\w*|rescind\w*|retract\w*|revert\w*|rolled back|taken down|supersed\w+|overturn\w*|(changes?|fix(es)?) (are |is )?(required|needed|requested))\b/i
+// Bad news anywhere near the top, in the STATUS line or the post, beats good news next to it.
+const BAD=/\b(fail(s|ed|ing|ure|ures)?|broken?|breaks|blank|crash\w*|blocked|regress\w+|unsafe|rejected|needs? (a |more |another )?(fix\w*|work|changes?)|(problems?|bugs?|issues?|findings?|errors?) (were |was |are |is )?(found|left|remain\w*|open))\b/i
+const FINE=/\b(0|no|none|zero|without)( \w+)? (fail\w*|crash\w*|regress\w+|problems?|bugs?|issues?|findings?|errors?)( (were |was |are |is )?(found|left|remain\w*|open))?\b/gi
+const sour=x=>UNDONE.test(x)||BAD.test(x.replace(FINE,' '))
+const STATUS=/^\W*STATUS:[\s*]*(\S.*)$/im
+const sentences=s=>s.replace(/\s+/g,' ').trim().split(/(?<=[.!?])\s+/)
+// 'pass' or 'hold', null when the word is there but in doubt, undefined when it is not there.
+function ruling(text){
+ const head=text.replace(/\s+/g,' ').trim().slice(0,300),first=/\b(PASS|CLEAR|HOLD)\b/.exec(head)
+ if(!first||first.index>60)return undefined
+ // The sentence the word stands in has to be free of doubt.
+ let at=0;const own=sentences(head).find(x=>(at+=x.length+1)>first.index)
+ if(DOUBT.test(own))return null
+ if(first[0]==='HOLD')return /\b(lift\w*|clear\w*|clos\w+|resolv\w+|remov\w+|releas\w+|over)\b/i.test(own)?null:'hold'
+ return /\b(HOLD|REQUEST)\b/.test(head)?null:'pass'
+}
+function verdict(m){
+ const text=clean(m.body),said=STATUS.exec(text),rest=said?text.replace(said[0],' '):text
+ const near=[said?.[1],rest.replace(/\s+/g,' ').trim().slice(0,300)].filter(Boolean)
  if(m.kind==='review'){
-  const p=/\b(PASS|CLEAR)\b/.exec(head)
-  return p&&p.index<=60&&!/\bHOLD\b/.test(head)&&!/\bREQUEST\b/.test(head)&&!/\b(not|no) (a )?(pass|clear)\b/i.test(head)?'pass':null
+  // The STATUS line and the post itself can each carry the verdict. They have to agree.
+  const all=new Set([said?ruling(said[1]):undefined,ruling(rest)].filter(x=>x!==undefined))
+  const one=all.size===1?[...all][0]:null
+  // A STATUS line that says no outranks a pass further down, which may be about another build.
+  return one==='pass'&&(near.some(sour)||said&&/\b(not|never|nothing|none|cannot|without)\b|n[\u2019']t\b/i.test(said[1]))?null:one
  }
- if(!['report','note','decision'].includes(m.kind))return null
- const first=head.split(/(?<=[.!?])\s/)[0]
- return /\b(is|are|now|went) live\b/i.test(first)&&!/\b(not|never|nothing|none|until|before|when|once|if|will|after)\b|n't\b/i.test(first)?'live':null
+ if(!['report','note','decision'].includes(m.kind)||near.some(sour))return null
+ const live=x=>/\b(is|are|now|went) (now )?live(?=\s*[.!,;:)]|\s*$|\s+(on|at|since|now|for|in|and|as|with|today)\b)/i.test(x)&&!DOUBT.test(x)&&!/^\W*(is|are|has|have|does|do|did|was|were|what|which|who|how|why)\b|\b(tests?|testing|private|preview|staging|draft|sandbox)\b/i.test(x)
+ // Any sentence near the top that speaks of "live" with a doubt takes the label away.
+ if(near.flatMap(sentences).some(x=>/\blive\b/i.test(x)&&DOUBT.test(x)))return null
+ // With a STATUS line, only that line can say live. The rest of the post may be about another build.
+ return live(sentences(near[0]||'')[0])?'live':null
+}
+const signal=m=>{const v=verdict(m);return v==='hold'?null:v}
+// Addresses never go on a tile, whichever way the line was written.
+const unlink=s=>s.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g,'$1').replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi,'').replace(/\b(mailto:)?[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}\b/gi,'').replace(/\bwww\.\S+/gi,'').replace(/\b([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?[/?#]\S*/gi,'')
+const tidy=s=>s.replace(/\(\s*[,;.]?\s*\)|<\s*>/g,'').replace(/\s+/g,' ').replace(/\s+([,.;:!?)])/g,'$1').trim()
+// What a tile on the wall says about a task. An AI can write "STATUS: one plain sentence" anywhere in its post.
+// Without one, the opening words are used, minus links, checksums and file sizes.
+function gist(m){
+ const text=clean(m.body),said=STATUS.exec(text),v=verdict(m),own=said&&tidy(unlink(said[1]))
+ if(own&&/\p{L}{2}/u.test(own))return {text:short(own,240),plain:true,verdict:v}
+ const words=unlink(said?text.replace(said[0],' '):text).replace(/\(?\bSHA-?256:?\s*/gi,'').replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b[….]*\)?/gi,'').replace(/\b[\d,]{4,} (B|bytes)\b/g,'').replace(/\(\s*(\.{3}|…)?[\s,;.]*\)?(?=\s|$)|\((?=\.{3})\S*\)/g,'').replace(/[*_`#>]+(?=\s|\w)/g,m=>m.includes('#')?m:'')
+ const lines=words.split('\n').map(tidy).filter(x=>/\p{L}{3}/u.test(x))
+ let out=lines[0]||''
+ if(out.length<40&&lines[1])out+=(/[.!?:]$/.test(out)?' ':'. ')+lines[1]
+ return {text:short(out,240),plain:false,verdict:v}
 }
 const held=(ask,chat)=>({...ask,options:chat?[]:ask.options,chat})
 async function need(q,why){const r=await q;if(r.error||!Array.isArray(r.data))throw Error(why);return r.data}
@@ -58,7 +98,7 @@ async function pages(make,why,max=5000){
  }
 }
 function reader(sb,account,norm=x=>x,clock=Date.now){
- const asks=new Map(),marks=new Map();let since='',facts=null,gaps=0,factsAt=0,marksOk=false,era=0
+ const asks=new Map(),marks=new Map(),lines=new Map();let since='',facts=null,gaps=0,factsAt=0,marksOk=false,era=0
  async function readFacts(now,mine,board){
   const order=()=>sb.from('studio_memory_v1').select('project,task_id,seq,category,summary,build,replaces',{count:'exact'}).order('project').order('task_id').order('seq')
   const rows=await pages(order,'Summaries unavailable')
@@ -88,23 +128,32 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
  async function readAsk(t,mine){
   const k=t.id+'@'+t.version
   if(!asks.has(k)){
-   let posts=await need(sb.from('studio_messages').select('seq,author,kind,body,set_turn,created_at').eq('task_id',t.id).order('seq',{ascending:false}).limit(8),'Question unavailable')
-   posts=posts.map(norm)
-   if((posts[0]?.seq||0)!==t.version-1)return null // The task moved on. The next board read brings the new version.
-   const from=posts.find(p=>p.author!=='spitz'&&p.set_turn==='spitz')||posts.find(p=>p.author!=='spitz')
+   // Only the newest post can be the question. The brief is not read, and an older post never leaves this file:
+   // the Office then says where to look, and takes no answer.
+   const [post]=(await need(sb.from('studio_messages').select('seq,author,kind,body,set_turn,created_at').eq('task_id',t.id).order('seq',{ascending:false}).limit(1),'Question unavailable')).map(norm)
+   if((post?.seq||0)!==t.version-1)return null // The task moved on. The next board read brings the new version.
    // The board's copy of a title is cut short for display, so the full one is read here.
-   const [full]=await need(sb.from('studio_tasks').select('title,brief,version,created_by,created_at').eq('id',t.id).limit(1),'Question unavailable')
+   const [full]=await need(sb.from('studio_tasks').select('title,version').eq('id',t.id).limit(1),'Question unavailable')
    if(full?.version!==t.version)return null
-   const handed=from?.set_turn==='spitz',later=p=>p.author!=='spitz'&&(!handed||p.seq>=from.seq)
-   // Later notes belong to the question too. With no hand-off to Spitz in reach, the brief may be the question,
-   // so it counts as well, and with older posts out of reach the answer has to happen in chat.
-   const chat=chatOnly(full.title,...posts.filter(later).map(p=>p.body),handed?'':full.brief)||!handed&&t.version>posts.length+1
-   const text=clean(from?from.body:full.brief).trim(),who=from?from.author:norm({author:full.created_by}).author||'',seq=from?.seq||0,at=Date.parse(from?from.created_at:full.created_at)||null
+   const from=t.turn==='spitz'&&post&&post.author!=='spitz'&&(post.set_turn==='spitz'||parseAsk(post.body))?post:null
+   const chat=!!from&&chatOnly(full.title,from.body),text=from?clean(from.body).trim():''
+   const who=from?.author||'',seq=from?.seq||0,at=from?Date.parse(from.created_at)||null:null
    if(mine!==era)return null
    for(const old of asks.keys())if(old.startsWith(t.id+'@'))asks.delete(old)
-   asks.set(k,{id:t.id,version:t.version,seq,who,at,text:text.slice(0,8000),back:CHATS.includes(who)?who:null,...held(parseAsk(text)||{question:'',options:[]},chat)})
+   asks.set(k,{id:t.id,version:t.version,seq,who,at,elsewhere:!from,text:text.slice(0,8000),back:CHATS.includes(who)?who:null,...held(parseAsk(text)||{question:'',options:[]},chat)})
   }
   return asks.get(k)
+ }
+ // The newest post of each open task, read once per version.
+ async function readLine(t,mine){
+  const old=lines.get(t.id)
+  if(old?.version===t.version)return old
+  if(t.version<2)return null
+  const [m]=(await need(sb.from('studio_messages').select('seq,author,kind,body,created_at').eq('task_id',t.id).order('seq',{ascending:false}).limit(1),'Status unavailable')).map(norm)
+  if(mine!==era||m?.seq!==t.version-1)return null
+  const line={id:t.id,version:t.version,seq:m.seq,who:m.author,at:Date.parse(m.created_at)||null,...gist(m)}
+  lines.set(t.id,line)
+  return line
  }
  async function readMarks(mine){
   // Post text is read here only to find a verdict. Only the verdict goes to the Office.
@@ -124,12 +173,14 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
    const run=era,mine=rows.filter(t=>t.status!=='done'&&(t.turn==='spitz'||!t.turn)).slice(0,20),now=clock()
    const jobs=[Promise.all(mine.map(t=>readAsk(t,run).catch(()=>null))),readMarks(run).catch(()=>{if(run===era)marksOk=false})]
    if(fresh||!facts||now-factsAt>=300000)jobs.push(readFacts(now,run,new Map(rows.map(t=>[t.id,t.version]))).catch(()=>{if(run===era)facts=null}))
-   const [list]=await Promise.all(jobs)
+   const open=rows.filter(t=>t.status!=='done').slice(0,60)
+   for(const id of lines.keys())if(!open.some(t=>t.id===id))lines.delete(id)
+   const [says,[list]]=await Promise.all([Promise.all(open.map(t=>readLine(t,run).catch(()=>null))),Promise.all(jobs)])
    if(run!==era)throw Error('The board connection changed.')
-   return {asks:list.filter(Boolean),marks:marksOk?[...marks.values()].sort((a,b)=>b.at-a.at):null,facts,gaps:facts?gaps:0}
+   return {asks:list.filter(Boolean),lines:says.filter(Boolean),marks:marksOk?[...marks.values()].sort((a,b)=>b.at-a.at):null,facts,gaps:facts?gaps:0}
   },
   // Called when the board is lost, so nothing read before it can be shown after it.
-  reset(){era++;asks.clear();marks.clear();since='';facts=null;gaps=0;factsAt=0;marksOk=false},
+  reset(){era++;asks.clear();marks.clear();lines.clear();since='';facts=null;gaps=0;factsAt=0;marksOk=false},
   known:id=>!!facts?.some(f=>f.id===id),
   async owner(){
    const r=await sb.auth.getUser()
@@ -139,6 +190,7 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
   async answer(t,d){
    const ask=asks.get(t.id+'@'+t.version)
    if(!ask||d.seq!==ask.seq)throw Error('This question changed. Read the new one first.')
+   if(t.turn!=='spitz'||ask.elsewhere)throw Error('Open the full task to answer this one.')
    if(ask.chat)throw Error('This one needs your words in chat. Open the task to read it.')
    const note=clean(d.text).trim(),pick=ask.options.find(o=>o.label===d.pick)
    if(d.pick&&!pick||note.length>2000)throw Error('Check your answer.')
@@ -178,7 +230,7 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
   }
  }
 }
-const api={reader,parseAsk,chatOnly,signal,WHO}
+const api={reader,gist,parseAsk,chatOnly,signal,WHO}
 if(typeof module!=='undefined'&&module.exports)module.exports=api
 else root.SpitzDesk=api
 })(globalThis)
