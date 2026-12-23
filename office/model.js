@@ -55,7 +55,7 @@ function board(rows){
  return rows.map(t=>{
    check(R.valid(t)&&!ids.has(t.id)&&!t.id.startsWith('local-'),'Conflicting board rows.')
    ids.add(t.id)
-   return {id:t.id,title:(typeof t.title==='string'?t.title.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,150):'')||'Untitled task',project:t.project,status:t.status,turn:t.turn,version:t.version,remote:true}
+   return {id:t.id,title:(typeof t.title==='string'?t.title.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,150):'')||'Untitled task',project:t.project,status:t.status,turn:t.turn,version:t.version,at:Date.parse(t.updated_at)||0,remote:true}
  })
 }
 // Use the previous summary only during a read, and only for unchanged rows.
@@ -110,6 +110,60 @@ function memoryQuery(query){
   return tokens.every(q=>/^#\d+$/.test(q)?refs.includes(q):text.includes(q))
  }
 }
-g.OneModel={initial,add,promote,remember,decide,fileReview,board,create,base,catchUp,memoryQuery,digestHistory}
+// The name of the thing a task is about, so five tasks about one game sit on one tile. Titles read "Name v3 • what to do".
+const NOT_A_NAME=/^(review|opus [\d.]+|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d+)$/i
+const NOISE=/^(v\d[\w.]*|private|prelaunch|pre-launch|queue|ui|remake|rebuild|production|handoff|reliability|audit)$/i
+const SMALL=/^(a|an|and|at|by|for|from|in|of|on|or|the|to|with)$/i
+function thing(title){
+ title=String(title??'').trim()
+ const part=title.split(/\s*[•|·→]\s*|:\s+/).map(x=>x.trim()).filter(x=>/[\p{L}\p{N}]/u.test(x)).find(x=>!NOT_A_NAME.test(x))||title
+ const head=part.replace(/^(\([^)]*\)\s*)+(?=\S)/,'').split(/[,()]/).map(x=>x.trim()).find(x=>/[\p{L}\p{N}]/u.test(x))||''
+ let words=head.split(/\s+/)
+ while(words.length>1&&NOISE.test(words[0]))words.shift()
+ const stop=words.findIndex((w,i)=>i&&NOISE.test(w))
+ if(stop>0)words=words.slice(0,stop)
+ if(words.length>4&&!(words.length<6&&words.every(w=>/^[\p{Lu}\d]/u.test(w))))words=words.slice(0,3)
+ while(words.length>1&&SMALL.test(words.at(-1)))words.pop()
+ const [first,...rest]=words.join(' ')
+ return first?first.toUpperCase()+rest.join(''):'Untitled task'
+}
+// One tile for each thing in a project, the last one that moved first. The same name in two projects is two things.
+const thingKey=t=>(t.project||'')+'/'+thing(t.title).toLowerCase()
+function wall(tasks){
+ const by=new Map(),names=new Map()
+ for(const t of tasks){
+  const key=thingKey(t)
+  if(!by.has(key)){const name=thing(t.title);by.set(key,{key,name,project:t.project,list:[]});names.set(name.toLowerCase(),(names.get(name.toLowerCase())||0)+1)}
+  by.get(key).list.push(t)
+ }
+ const all=[...by.values()]
+ for(const g of all){g.twin=names.get(g.name.toLowerCase())>1;g.list.sort((a,b)=>(b.at||0)-(a.at||0))}
+ return all.sort((a,b)=>(b.list[0].at||0)-(a.list[0].at||0))
+}
+// The 21 games, in the order of the planets in scene.js. A few words are enough to know which one a task or note is about.
+const GAMES=[/\brook (&|and) ruin\b/i,/\b(blitz|football buds)\b/i,/\bshift racer\b/i,/\bstar swarm\b/i,/\bsplat (carnival|range)\b/i,/\bgo fish\b/i,/\bsnake arena\b/i,
+ /\bburger blaster\b/i,/\b(super )?jump man\b/i,/\bhill climb\b/i,/\bbrick breaker\b/i,/\bDash\b(?![ -]?board)/,/\bpinball\b/i,/\bfit check\b/i,
+ /\bhoop buds\b/i,/\brocket buds\b/i,/\bburger shop\b/i,/\bmini golf\b/i,/\bSkate\b/,/\bpaint royale\b/i,/\bbrawl buds\b/i]
+// Words that say what a job does, or which part of a game it touches. A heading with one of them is not the name of a game.
+const JOB=/^(add|adjust|art|audio|balance|bug|bugs|build|change|check|clean|connect|controls|create|debug|design|draw|feel|finish|fix|fixes|help|hookup|improve|integration|investigate|keyboard|launch|leaderboard|locker|look|make|menu|merge|move|music|new|old|page|patch|pilot|plan|play|playtest|polish|prototype|qa|questions?|redo|refactor|release|remove|rename|replace|restore|retest|retune|reward|rewards|score|scores|scoring|screen|ship|sign-?in|sound|sounds|speed|swap|test|tests|title|tune|tuning|update|upgrade|write)$/i
+// A new name for a game is learned only from a heading that is a name: two to four capitalized words around one game's name,
+// with the rest of the title set apart from it. Such a heading also teaches its first two words.
+function properName(title,word){
+ const name=thing(title),words=name.split(' '),rest=String(title).trim().slice(name.length)
+ if(words.length<2||words.length>4||!String(title).trim().startsWith(name)||rest.split(/[•|·→:,(]/)[0].split(/\s+/).some(w=>w&&!NOISE.test(w)))return ''
+ if(!word.test(name)||GAMES.filter(g=>g.test(name)).length!==1||words.some(w=>JOB.test(w)||!/^[\p{Lu}\d&]/u.test(w)))return ''
+ return name
+}
+function games(rows){
+ // Only two plain words make an alias. "Rook &" is half of a name, not one.
+ const plain=w=>/^[\p{L}\p{N}]+(['’-][\p{L}\p{N}]+)*$/u.test(w)
+ const inside=n=>new RegExp('(?<![\\p{L}\\p{N}])'+n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![\\p{L}\\p{N}])','iu')
+ return GAMES.map(word=>{
+  const own=rows.map(t=>[properName(t.title,word),t.at||0]).filter(([n])=>n).sort((a,b)=>b[1]-a[1])
+  const names=[...new Set(own.map(([n])=>n.split(' ').slice(0,2)).filter(w=>w.every(plain)).map(w=>w.join(' ').toLowerCase()))].map(inside)
+  return {name:own[0]?.[0]||'',about:text=>{text=String(text);return word.test(text)||names.some(n=>n.test(text))}}
+ })
+}
+g.OneModel={games,thing,thingKey,wall,initial,add,promote,remember,decide,fileReview,board,create,base,catchUp,memoryQuery,digestHistory}
 if(typeof module!=='undefined')module.exports=g.OneModel
 })(globalThis)
