@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; style-src 'self'; font-src 'self'; img-src 'self'; script-src 'self'; media-src 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; style-src 'self'; font-src 'self'; img-src 'self' blob:; script-src 'self'; media-src 'self'; form-action 'none'">
 <title>spitz.dev · Office and Galaxy</title>
 <link rel="preload" href="fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="office/theme.css"></head><body>
@@ -11,7 +11,7 @@
 <button data-a="quick" class="gold">＋ Idea</button></div>
 <div class="right"><button id="showgo" data-a="show" title="Big-screen show">▶ Show</button><button id="sound" data-a="radio">♫ Radio off</button><button class="mini" id="pause" data-a="motion" aria-label="Pause animation">Ⅱ</button></div></header>
 <main><div role="status" hidden id="warning"></div>
-<div class="workspace"><div class="left"><div id="visual"><canvas width="1440" height="900" id="art" aria-label="Interactive illustration. Equivalent controls follow."></canvas><div id="caption"></div><div id="card" hidden><b id="cardName"></b><span id="cardSay"></span></div><div id="lead" hidden></div><div id="showbar" hidden><button data-a="words" id="words">Hide words</button><button data-a="show">Exit</button></div></div><div id="tools"></div><div id="table"></div></div>
+<div class="workspace"><section id="away" aria-label="While you were gone" hidden></section><div class="left"><div id="visual"><canvas width="1440" height="900" id="art" aria-label="Interactive illustration. Equivalent controls follow."></canvas><div id="caption"></div><div id="card" hidden><b id="cardName"></b><span id="cardSay"></span></div><div id="lead" hidden></div><div id="showbar" hidden><button data-a="words" id="words">Hide words</button><button data-a="show">Exit</button></div></div><div id="tools"></div><div id="table"></div></div>
 <aside><div id="paper"></div></aside><section id="wall" aria-label="Everything we are making"></section><section id="feed" aria-label="What just happened"></section></div>
 <footer><span id="scope"></span><span id="storage">Opening local desk…</span><button data-a="help">How it works</button></footer></main>
 <dialog id="pop" aria-labelledby="popTitle"><div class="row"><h2 id="popTitle"></h2><button data-a="close" class="mini" aria-label="Close">×</button></div><div id="content"></div></dialog>
@@ -23,4 +23,5 @@
 <script src="office/memory.js"></script>
 <script src="office/recall.js"></script>
 <script src="office/vault.js"></script>
+<script src="office/away.js"></script>
 <script src="office/app.js"></script></body></html>

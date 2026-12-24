@@ -70,7 +70,7 @@ function verdict(m){
  // With a STATUS line, only that line can say live. The rest of the post may be about another build.
  return live(sentences(near[0]||'')[0])?'live':null
 }
-const signal=m=>{const v=verdict(m);return v==='hold'?null:v}
+const signal=m=>{const v=verdict(m);return v==='hold'?null:v} // What the room celebrates. A review that sent work back is kept apart.
 // Addresses never go on a tile, whichever way the line was written.
 const unlink=s=>s.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g,'$1').replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi,'').replace(/\b(mailto:)?[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}\b/gi,'').replace(/\bwww\.\S+/gi,'').replace(/\b([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?[/?#]\S*/gi,'')
 const tidy=s=>s.replace(/\(\s*[,;.]?\s*\)|<\s*>/g,'').replace(/\s+/g,' ').replace(/\s+([,.;:!?)])/g,'$1').trim()
@@ -102,10 +102,22 @@ function crewLine(r){
  const thing=short(r.thing,60),doing=short(r.doing,140)
  return thing&&doing?{key:r.key,who:r.who,thing,doing,state:r.state,since:at(r.since)||at(r.seen),seen:at(r.seen)}:null
 }
+// The newest playable build of a game. The table (migration 20261224230000) and the post_build tool carry the same pattern.
+const PLAY=String.raw`^https://(claude[.]ai/(code/)?artifact/[A-Za-z0-9-]{8,80}|spitzmath[.]com/([a-z0-9_-]+/)*[a-z0-9_-]+[.]html)$`
+const playLink=new RegExp(PLAY),PIC=/^[0-9a-f-]{36}\/[a-z0-9-]{1,40}\/[0-9]{10,16}\.jpg$/
+function buildLine(r,account){
+ const at=Date.parse(r?.at)||0
+ if(!r||!M.key(r.key)||!Object.hasOwn(WHO,r.who)||!at||typeof r.thing!=='string'||typeof r.note!=='string'||typeof r.play!=='string')return null
+ if(r.play.length>200||!playLink.test(r.play)||!crewPlain(r.key,r.thing,r.note))return null
+ const thing=short(r.thing,60),note=short(r.note,140)
+ return thing&&note?{key:r.key,who:r.who,thing,note,play:r.play,at,pic:typeof r.pic==='string'&&PIC.test(r.pic)&&r.pic.startsWith(account+'/')?r.pic:''}:null
+}
 // Signs that a hand-off is stuck. A task that is parked after a passed review is not one of them.
-function stuckOf(data){
+// at = when it became stuck: the report counts from the hand-off, and calls it stuck after these hours.
+const LATE={not_delivered:.25,no_answer:3}
+function stuckOf(data,now=Date.now()){
  return (Array.isArray(data?.problems)?data.problems:[]).filter(p=>uuid(p?.task_id)&&(p.reason==='not_delivered'||p.reason==='no_answer'&&p.last_review!=='pass'||p.reason==='review_loop'))
-  .map(p=>({id:p.task_id,reason:p.reason,seq:Number(p.seq)||0,hours:Math.floor(Number(p.hours)||0)}))
+  .map(p=>({id:p.task_id,reason:p.reason,seq:Number(p.seq)||0,hours:Math.floor(Number(p.hours)||0),at:now-Math.max(0,(Number(p.hours)||0)-(LATE[p.reason]||0))*36e5}))
 }
 const held=(ask,chat)=>({...ask,options:chat?[]:ask.options,chat})
 async function need(q,why){const r=await q;if(r.error||!Array.isArray(r.data))throw Error(why);return r.data}
@@ -120,7 +132,7 @@ async function pages(make,why,max=5000){
  }
 }
 function reader(sb,account,norm=x=>x,clock=Date.now){
- const asks=new Map(),marks=new Map(),lines=new Map();let since='',facts=null,gaps=0,factsAt=0,marksOk=false,era=0,stuck=[],stuckAt=0
+ const asks=new Map(),marks=new Map(),holds=new Map(),lines=new Map(),shots=new Map(),tried=new Map();let reach=0,since='',facts=null,gaps=0,factsAt=0,marksOk=false,era=0,stuck=[],stuckAt=0
  async function readFacts(now,mine,board){
   const order=()=>sb.from('studio_memory_v1').select('project,task_id,seq,category,summary,build,replaces',{count:'exact'}).order('project').order('task_id').order('seq')
   const rows=await pages(order,'Summaries unavailable')
@@ -182,21 +194,28 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
   const rows=await need(sb.from('studio_crew').select('key,who,thing,doing,state,since,seen').order('joined').order('key').limit(60),'Crew unavailable')
   return rows.map(crewLine).filter(Boolean)
  }
+ async function readBuilds(){
+  const rows=await need(sb.from('studio_builds').select('key,who,thing,note,play,pic,at').order('at',{ascending:false}).limit(60),'Builds unavailable')
+  return rows.map(r=>buildLine(r,account)).filter(Boolean)
+ }
  async function readStuck(now,mine){
   const r=await sb.rpc('studio_board_health')
   if(r.error)throw Error('Health unavailable')
-  if(mine===era){stuck=stuckOf(r.data);stuckAt=now}
+  if(mine===era){stuck=stuckOf(r.data,now);stuckAt=now}
  }
  async function readMarks(mine){
+  // The first read goes further back, for what happened since the last visit. reach = before this, posts may be missing.
+  const many=since?60:120
   // Post text is read here only to find a verdict. Only the verdict goes to the Office.
-  let q=sb.from('studio_messages').select('task_id,seq,kind,body,created_at').in('kind',['review','report','note','decision']).order('created_at',{ascending:false}).limit(since?60:40)
+  let q=sb.from('studio_messages').select('task_id,seq,kind,body,created_at').in('kind',['review','report','note','decision']).order('created_at',{ascending:false}).limit(many)
   if(since)q=q.gte('created_at',new Date(Date.parse(since)-600000).toISOString())
   const posts=await need(q,'Signals unavailable')
   if(mine!==era)return
+  if(posts.length===many)reach=Math.max(reach,Date.parse(posts.at(-1).created_at))
   for(const m of posts){
    if(!since||m.created_at>since)since=m.created_at
-   const what=signal(m)
-   if(what)marks.set(m.task_id+'/'+m.seq,{id:m.task_id,seq:m.seq,at:Date.parse(m.created_at),what})
+   const what=verdict(m)
+   if(what)(what==='hold'?holds:marks).set(m.task_id+'/'+m.seq,{id:m.task_id,seq:m.seq,at:Date.parse(m.created_at),what})
   }
   marksOk=true
  }
@@ -208,12 +227,33 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
    const open=rows.filter(t=>t.status!=='done').slice(0,60)
    for(const id of lines.keys())if(!open.some(t=>t.id===id))lines.delete(id)
    if(fresh||now-stuckAt>=300000)jobs.push(readStuck(now,run).catch(()=>{if(run===era)stuck=[]}))
-   const [says,[list],crew]=await Promise.all([Promise.all(open.map(t=>readLine(t,run).catch(()=>null))),Promise.all(jobs),readCrew().catch(()=>[])])
+   const [says,[list],crew,builds]=await Promise.all([Promise.all(open.map(t=>readLine(t,run).catch(()=>null))),Promise.all(jobs),readCrew().catch(()=>[]),readBuilds().catch(()=>[])])
    if(run!==era)throw Error('The board connection changed.')
-   return {asks:list.filter(Boolean),lines:says.filter(Boolean),marks:marksOk?[...marks.values()].sort((a,b)=>b.at-a.at):null,facts,gaps:facts?gaps:0,crew,stuck}
+   return {asks:list.filter(Boolean),lines:says.filter(Boolean),marks:marksOk?[...marks.values()].sort((a,b)=>b.at-a.at):null,holds:marksOk?[...holds.values()].sort((a,b)=>b.at-a.at):[],reach,facts,gaps:facts?gaps:0,crew,stuck,builds}
   },
+  // Pictures come after the words, and each is fetched once. show() is called for each new one, so a slow one holds up nobody.
+  async pictures(builds,show=()=>{}){
+   const run=era,now=clock(),want=[...new Set(builds.map(b=>b.pic).filter(Boolean))]
+   for(const k of shots.keys())if(!want.includes(k))shots.delete(k)
+   let more=false
+   await Promise.all(want.filter(k=>!shots.has(k)&&now-(tried.get(k)??-1e9)>=60000).map(async k=>{
+    tried.set(k,now)
+    try{
+     const {data,error}=await sb.storage.from('studio-builds').download(k)
+     if(error||run!==era||!data||data.size>409600)return
+     const [a,b,c]=new Uint8Array(await data.slice(0,3).arrayBuffer())
+     if(run!==era||a!==255||b!==216||c!==255)return
+     const pic=data.slice(0,data.size,'image/jpeg')
+     if(root.createImageBitmap){const x=await root.createImageBitmap(pic);x.close()} // Throws when it cannot be drawn.
+     if(run!==era)return
+     shots.set(k,pic);more=true;show()
+    }catch{}
+   }))
+   return more&&run===era
+  },
+  shot:k=>shots.get(k)||null,
   // Called when the board is lost, so nothing read before it can be shown after it.
-  reset(){era++;asks.clear();marks.clear();lines.clear();since='';facts=null;gaps=0;factsAt=0;marksOk=false;stuck=[];stuckAt=0},
+  reset(){era++;asks.clear();marks.clear();holds.clear();shots.clear();tried.clear();reach=0;lines.clear();since='';facts=null;gaps=0;factsAt=0;marksOk=false;stuck=[];stuckAt=0},
   known:id=>!!facts?.some(f=>f.id===id),
   async owner(){
    const r=await sb.auth.getUser()
@@ -263,7 +303,7 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
   }
  }
 }
-const api={reader,crewLine,crewPlain,CREW_NO,CREW_OWN,stuckOf,gist,parseAsk,chatOnly,signal,WHO}
+const api={reader,buildLine,PLAY,crewLine,crewPlain,CREW_NO,CREW_OWN,stuckOf,gist,parseAsk,chatOnly,signal,WHO}
 if(typeof module!=='undefined'&&module.exports)module.exports=api
 else root.SpitzDesk=api
 })(globalThis)

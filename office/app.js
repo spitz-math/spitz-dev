@@ -1,6 +1,6 @@
 (function(){
 'use strict'
-const R=SpitzRoutes,M=OneModel,K=SpitzRecall,$=id=>document.getElementById(id),canvas=$('art'),scene=studioScene(canvas)
+const R=SpitzRoutes,M=OneModel,K=SpitzRecall,W=SpitzAway,$=id=>document.getElementById(id),canvas=$('art'),scene=studioScene(canvas)
 const notes=scene.projects
 scene.ready=()=>{dirty=true}
 // A new size needs one new picture, also while motion is off.
@@ -37,7 +37,7 @@ function updateHTML(el,html){
  rendered.set(el,html)
 }
 // Reviewed summaries, questions for Spitz and review results. All of it is dropped when the board is lost.
-const blank=()=>({crew:[],stuck:new Map(),facts:null,asks:new Map(),lines:new Map(),marks:null,ready:false})
+const blank=()=>({crew:[],builds:[],holds:[],reach:0,stuck:new Map(),facts:null,asks:new Map(),lines:new Map(),marks:null,ready:false})
 let extra=blank(),factLimit=8,searching=false,wentOut=new Set(),sending=null,sendJob=0,fx=null
 // The open planet in the Galaxy: a number, 'all' for the list of them, or null when a star is open.
 let planet='all',centered=false
@@ -78,7 +78,7 @@ const message=t=>{
 }
 function pop(name,html){
  $('toast').hidden=true;$('popTitle').textContent=name;$('content').innerHTML=html+'<p id="formError" role="alert"></p>';if(!$('pop').open)$('pop').showModal()
- if($('content').querySelector('[data-thread],[data-receipt-status],[data-fact],[data-ask],[data-thing],[data-crew]')){
+ if($('content').querySelector('[data-thread],[data-receipt-status],[data-fact],[data-ask],[data-thing],[data-crew],[data-build]')){
   $('pop').scrollTop=0
   $('pop').querySelector('[data-a="close"]').focus({preventScroll:true})
  }
@@ -88,6 +88,8 @@ function explain(){pop('How it works',`<p><b>Needs you</b> lists every question 
 <p><b>In the works</b> is everything on the board that Claude or ChatGPT has, one tile for each thing. Tap a tile for every job behind it.</p>
 <p><b>The crew.</b> Every AI that checks in gets a character in the room, with the planet of its game over its head, and a ship in the Galaxy while it works. A green dot means it checked in within the hour. After three hours without a word it naps, after a day it goes home. One that is waiting for you stays three days. A worker that never checks in does not show.</p>
 <p><b>Show</b> fills the screen and tours the room and the Galaxy by itself. Esc, or a tap on the picture, ends it. Hide words takes every name off the screen.</p>
+<p><b>While you were gone</b> comes up after an hour or more away. It lists what needs you, what was sent back or got stuck, what went live, new builds to play, what passed and what was finished. It remembers your last visit on this device only.</p>
+<p><b>▶ Play</b> opens the newest build an AI has put up for that game, in a new tab. A build here is for you to try, never a release.</p>
 <p>An answer here is never a go-ahead for a merge, a release or anything that costs money. Those still need your words in chat.</p>
 <p><b>Search</b> looks through reviewed summaries, tasks, posts and your own notes at once. A replaced decision always leads to the current one. Tap a star in the Galaxy to see what was decided there.</p>
 <p><b>Ideas</b> wait on their own page. Send one to Claude or ChatGPT and it becomes a real task on the board.</p>
@@ -112,9 +114,35 @@ const HOW={working:'Working now',needs:'Needs you',waiting:'Waiting',asleep:'Res
 const crewSays=c=>HOW[c.state]+' · '+ago(c.seen)
 // A worker belongs to the thing on the wall with the same name, or about the same game.
 const crewOf=g=>crewNow().filter(c=>M.thing(c.thing).toLowerCase()===g.name.toLowerCase()||c.game>=0&&games()[c.game].about(g.name)).sort(byRank)
+// The newest build of a game that can be played: a button on its tile, with a picture behind the words when there is one.
+// Pictures are kept as short local addresses, and let go as soon as the board no longer has them.
+const pics=new Map()
+function keepShots(list){
+ const want=new Map(list.filter(b=>b.pic&&b.shot instanceof Blob).map(b=>[b.pic,b.shot]))
+ for(const [k,url] of pics)if(!want.has(k)){URL.revokeObjectURL(url);pics.delete(k)}
+ for(const [k,blob] of want)if(!pics.has(k))pics.set(k,URL.createObjectURL(blob))
+}
+const buildGame=b=>games().findIndex(g=>g.about(b.thing))
+const buildFor=(name,key='')=>extra.builds.find(b=>b.key===key)||extra.builds.find(b=>M.thing(b.thing).toLowerCase()===name.toLowerCase())||
+ extra.builds.find(b=>{const i=buildGame(b);return i>=0&&games()[i].about(name)})
+const playLink=(b,cl='')=>`<a class="play ${cl}" data-a="play:${e(b.key)}" target="_blank" rel="noopener noreferrer" href="${e(b.play)}" aria-label="Play ${e(b.thing)}, opens in a new tab">▶ Play</a>`
+// The link sits on the tile, not in it: a button cannot hold a link.
+const cell=(html,b)=>b?`<div class="cell ${pics.has(b.pic)?'pic':''}">${pics.has(b.pic)?`<img alt="" src="${e(pics.get(b.pic))}">`:''}${html}${playLink(b)}</div>`:html
+const buildBox=b=>b?`<section class="build">${pics.has(b.pic)?`<img alt="Screenshot of ${e(b.thing)}" src="${e(pics.get(b.pic))}">`:''}<p><b>Newest build</b> · ${e(ago(b.at))}<br>${e(b.note)}</p>${playLink(b,'solid')}</section>`:''
+function buildTile(b){
+ const own=SIDE[b.who]||'claude'
+ return cell(`<button type="button" class="tile t-${own} ${only&&only!==own?'dim':''}" data-a="build:${e(b.key)}"><span class="top"><b>${e(b.thing)}</b></span>
+ <span class="say">${e(b.note)}</span><span class="foot"><span>Build · ${e(ago(b.at).replace(' ago',''))}</span></span></button>`,b)
+}
+const buildCard=b=>buildBox(b)+(buildGame(b)>=0?btn('game:'+buildGame(b),'See its planet','full'):'')
+function showBuild(k){
+ const b=extra.builds.find(b=>b.key===k)
+ if(!b)return message('That build was taken down.')
+ pop(b.thing,`<div data-build="${e(k)}">${buildCard(b)}</div>`)
+}
 function crewCard(c){
  const g=things().find(g=>crewOf(g).some(x=>x.key===c.key))
- return heading(role(c.who),c.thing)+`<p class="lead">${e(c.doing)}</p><p class="meta">${e(crewSays(c))}${c.state==='working'&&c.since<c.seen-6e4?' · Since '+e(atTime(c.since).replace(/:\d\d(?= |$)/,'')):''}</p>`+
+ return heading(role(c.who),c.thing)+buildBox(buildFor(M.thing(c.thing),c.key))+`<p class="lead">${e(c.doing)}</p><p class="meta">${e(crewSays(c))}${c.state==='working'&&c.since<c.seen-6e4?' · Since '+e(atTime(c.since).replace(/:\d\d(?= |$)/,'')):''}</p>`+
   (g?btn('thing:'+g.list[0].id,'Open its board task','solid full'):info('This one has no task on the board. It works in its own project chat.'))+(c.game>=0?btn('game:'+c.game,'See its planet','full'):'')
 }
 function showCrew(k){
@@ -123,8 +151,9 @@ function showCrew(k){
  pop(crewSays(c),`<div data-crew="${e(k)}">${crewCard(c)}</div>`)
 }
 function crewTile(c){
- return `<button type="button" class="tile t-${c.side} is-${c.state} ${only&&only!==c.side?'dim':''}" data-a="crew:${e(c.key)}"><span class="top"><b>${e(c.thing)}</b>${c.state==='working'?'<i class="live" aria-hidden="true"></i>':''}</span>
- <span class="say">${e(c.doing)}</span><span class="foot"><span>${e(role(c.who))} · ${e(ago(c.seen).replace(' ago',''))}</span><em class="${c.state==='working'?'good':c.state==='needs'?'warn':'off'}">${HOW[c.state]}</em></span></button>`
+ const b=buildFor(M.thing(c.thing),c.key)
+ return cell(`<button type="button" class="tile t-${c.side} is-${c.state} ${only&&only!==c.side?'dim':''}" data-a="crew:${e(c.key)}"><span class="top"><b>${e(c.thing)}</b>${c.state==='working'?'<i class="live" aria-hidden="true"></i>':''}</span>
+ <span class="say">${e(c.doing)}</span><span class="foot"><span>${e(role(c.who))} · ${e(ago(c.seen).replace(' ago',''))}</span><em class="${c.state==='working'?'good':c.state==='needs'?'warn':'off'}">${HOW[c.state]}</em></span></button>`,b)
 }
 function openDB(){
  return new Promise((ok,bad)=>{
@@ -331,13 +360,13 @@ const launches=()=>{
  const seen=new Map()
  for(const f of extra.facts||[])if(K.wentLive(f))seen.set(f.id+'/'+f.seq,{id:f.id,seq:f.seq,at:f.at,text:f.summary,a:'fact:'+K.key(f)})
  for(const m of extra.marks||[])if(m.what==='live'&&!seen.has(m.id+'/'+m.seq)&&taskById(m.id))seen.set(m.id+'/'+m.seq,{id:m.id,seq:m.seq,at:m.at,text:taskById(m.id).title,a:'thread:'+m.id+':'+m.seq})
- // Two notes about the same pull request are one launch.
+ // Two notes about the same pull request are one launch, on the day of the first.
  const prs=new Set()
- return [...seen.values()].sort((a,b)=>(b.at||0)-(a.at||0)).filter(x=>{
+ return [...seen.values()].sort((a,b)=>(a.at||0)-(b.at||0)).filter(x=>{
   const pr=/\bPR (\d+)\b/.exec(x.text)?.[1]
   if(!pr)return true
   return !prs.has(pr)&&!!prs.add(pr)
- })
+ }).reverse()
 }
 // One line for each task: the AI's own STATUS line, else the reviewed note about that same post, else the post's opening words.
 function says(t){
@@ -375,8 +404,8 @@ function tile(g){
  const t=g.list[0],on=working(g)[0],busy=!!on,own=busy?on.side:side(t),bad=worst(g),f=busy&&!['bad','warn'].includes(bad?.[0])?['good','Working now']:bad,n=g.list.length
  const line=busy&&on.seen>(t.at||0)?on.doing:says(t)?.text||(t.remote&&!extra.ready?'Reading…':t.title)
  const sides=sidesOf(g)
- return `<button type="button" class="tile t-${own} ${busy?'is-working':''} ${only&&!sides.includes(only)?'dim':''}" data-a="thing:${e(t.id)}"><span class="top"><b>${e(nameOf(g))}</b>${n>1?`<small>${n} jobs${side(t)!=='spitz'&&sides.includes('spitz')?' · <i>'+g.list.filter(t=>side(t)==='spitz').length+' yours</i>':''}</small>`:''}${busy?'<i class="live" aria-hidden="true"></i>':''}</span>
- <span class="say">${e(line)}</span><span class="foot"><span>${e(busy?role(on.who):!t.turn?'Needs an owner':t.turn==='spitz'?'You':role(t.turn))}${busy||t.at?' · '+e(ago(busy?on.seen:t.at).replace(' ago','')):''}</span>${f?`<em class="${f[0]}">${e(f[1])}</em>`:''}</span></button>`
+ return cell(`<button type="button" class="tile t-${own} ${busy?'is-working':''} ${only&&!sides.includes(only)?'dim':''}" data-a="thing:${e(t.id)}"><span class="top"><b>${e(nameOf(g))}</b>${n>1?`<small>${n} jobs${side(t)!=='spitz'&&sides.includes('spitz')?' · <i>'+g.list.filter(t=>side(t)==='spitz').length+' yours</i>':''}</small>`:''}${busy?'<i class="live" aria-hidden="true"></i>':''}</span>
+ <span class="say">${e(line)}</span><span class="foot"><span>${e(busy?role(on.who):!t.turn?'Needs an owner':t.turn==='spitz'?'You':role(t.turn))}${busy||t.at?' · '+e(ago(busy?on.seen:t.at).replace(' ago','')):''}</span>${f?`<em class="${f[0]}">${e(f[1])}</em>`:''}</span></button>`,buildFor(g.name))
 }
 // Things finished in the last week with nothing else open under the same name.
 function finished(){
@@ -387,9 +416,11 @@ function wallPanel(){
  const over=finished(),all=moving(),n=countdown(),crew=crewNow(),busy=crew.filter(c=>c.state==='working').length
  // A worker with no task on the board gets a tile of its own. Everyone who is working comes first.
  const taken=new Set(all.flatMap(g=>crewOf(g).map(c=>c.key))),solo=crew.filter(c=>!taken.has(c.key)).sort(byRank)
- const count=k=>all.filter(g=>sidesOf(g).includes(k)).length+solo.filter(c=>c.side===k).length
+ // A game with a build to play keeps a tile, also when nobody is at work on it.
+ const shown=new Set([...all.map(g=>buildFor(g.name)),...solo.map(c=>buildFor(M.thing(c.thing),c.key))]),rest=extra.builds.filter(b=>!shown.has(b))
+ const count=k=>all.filter(g=>sidesOf(g).includes(k)).length+solo.filter(c=>c.side===k).length+rest.filter(b=>(SIDE[b.who]||'claude')===k).length
  const live=g=>!!working(g).length
- const wall=[...all.filter(live).map(tile),...solo.filter(c=>c.state!=='asleep').map(crewTile),...all.filter(g=>!live(g)).map(tile),...solo.filter(c=>c.state==='asleep').map(crewTile)]
+ const wall=[...all.filter(live).map(tile),...solo.filter(c=>c.state!=='asleep').map(crewTile),...all.filter(g=>!live(g)).map(tile),...rest.map(buildTile),...solo.filter(c=>c.state==='asleep').map(crewTile)]
  return `<div class="bar" role="group" aria-label="Show"><h2>In the works <em>${wall.length}</em></h2>${busy?`<span class="now"><i class="live" aria-hidden="true"></i>${busy} working</span>`:''}${[['','All',''],['claude','Claude',count('claude')],['gpt','ChatGPT',count('gpt')]].map(([k,l,c])=>`<button type="button" class="k-${k||'all'}" data-a="only:${k}" aria-pressed="${only===k}">${l}${c===''?'':` <b>${c}</b>`}</button>`).join('')}${n===null?'':'<span class="sticker">'+(n?n+(n===1?' day':' days')+' to January 11':'Launch day')+'</span>'}</div>
  <div class="tiles ${wall.length>8?'many':''}">${wall.join('')||info(tasks().length?'Everything open is waiting on you.':'Nothing open on the board.')}</div>
  ${over.length?`<div class="done"><h3>Finished lately</h3>${over.map(g=>`<button type="button" class="tile over ${only?'dim':''}" data-a="original:${e(g.list[0].id)}" aria-label="Finished: ${e(g.list[0].title)}"><span class="top"><b>✓ ${e(nameOf(g))}</b><small>${e(ago(g.list[0].at))}</small></span></button>`).join('')}</div>`:''}`
@@ -404,13 +435,50 @@ function feedPanel(){
   const t=taskById(p.id)
   if(t&&t.status!=='done'&&p.seq===t.version-1&&!(extra.marks||[]).some(m=>m.id===p.id&&m.seq===p.seq))put(p.id,p.at,SIDE[p.who]===side(t)?'updated by '+role(p.who):'moved to '+(t.turn==='spitz'?'you':role(t.turn)),'thing:'+p.id)
  }
- const ICON={'went live':'🚀','passed review':'🐾',finished:'✓'}
+ for(const b of extra.builds)list.push({name:b.thing,at:b.at,what:'has a new build to play',a:'build:'+b.key})
+ const ICON={'has a new build to play':'▶','went live':'🚀','passed review':'🐾',finished:'✓'}
  list.sort((a,b)=>b.at-a.at)
- return `<div class="bar"><h2>Just happened</h2></div><div class="news">${list.slice(0,24).map(x=>`<button type="button" data-a="${e(x.a)}"><i aria-hidden="true">${ICON[x.what]||'›'}</i><span><b>${e(thingOf(x.t))}</b> ${e(x.what)}<small>${e(ago(x.at))}</small></span></button>`).join('')||info(pending||!extra.ready?'Reading the board…':'Nothing recent on record.')}</div>
- <div class="links">${btn('catch','Catch up')}${btn('trophies','Trophies')}${btn('mail','Star Mail')}${btn('pet','Pet the cat')}</div>`
+ return `<div class="bar"><h2>Just happened</h2></div><div class="news">${list.slice(0,24).map(x=>`<button type="button" data-a="${e(x.a)}"><i aria-hidden="true">${ICON[x.what]||'›'}</i><span><b>${e(x.name||thingOf(x.t))}</b> ${e(x.what)}<small>${e(ago(x.at))}</small></span></button>`).join('')||info(pending||!extra.ready?'Reading the board…':'Nothing recent on record.')}</div>
+ <div class="links">${visit?.shut&&gone().length?btn('back','While you were gone'):''}${btn('catch','Catch up')}${btn('trophies','Trophies')}${btn('mail','Star Mail')}${btn('pet','Pet the cat')}</div>`
+}
+// While you were gone: a card over the room after an absence, until it is put away.
+let visit=null,allGone=false
+const visitKey=()=>'office-visit:'+user
+const keepVisit=()=>{try{localStorage.setItem(visitKey(),JSON.stringify(visit))}catch{}}
+// Counts as a look only with the board on screen, and not while the big-screen show runs for the room.
+function look(){
+ if(!user||unavailable||!extra.ready||document.hidden||show)return
+ let was=visit
+ try{was=JSON.parse(localStorage.getItem(visitKey()))||visit}catch{}
+ visit=W.look(was,Date.now())
+ if(visit.back!==was?.back)allGone=false
+ keepVisit()
+}
+const GONE={needs:['✋','needs you','need you'],hold:['↩','sent back for fixes','sent back'],stuck:['⚠','hand-off is stuck','stuck'],live:['🚀','went live','went live'],build:['▶','has a new build to play','new to play'],pass:['🐾','passed review','passed'],done:['✓','finished','finished']}
+function gone(){
+ if(!visit?.since||!extra.ready)return []
+ const task=(kind,id,at,a,say='')=>{const t=taskById(id);return t&&{kind,id,at,a,name:thingOf(t),say}}
+ return W.gather([
+  ...decisions().map(t=>task('needs',t.id,askOf(t)?.at||t.at,'ask:'+t.id,askOf(t)?.question||'')),
+  ...(extra.holds||[]).map(m=>task('hold',m.id,m.at,'thread:'+m.id+':'+m.seq)),
+  ...[...extra.stuck.values()].map(p=>task('stuck',p.id,p.at,'thing:'+p.id)),
+  ...launches().map(x=>({kind:'live',id:x.id,at:x.at,a:x.a,name:taskById(x.id)?thingOf(taskById(x.id)):'Launch',say:x.text})),
+  ...extra.builds.map(b=>({kind:'build',id:b.key,at:b.at,a:'build:'+b.key,name:b.thing,say:b.note})),
+  ...(extra.marks||[]).filter(m=>m.what==='pass').map(m=>task('pass',m.id,m.at,'thread:'+m.id+':'+m.seq)),
+  ...done().map(t=>task('done',t.id,t.at,'original:'+t.id))],visit)
+}
+function awayPanel(){
+ const list=gone()
+ if(!list.length||visit.shut)return ''
+ const count=W.KINDS.map(k=>[k,list.filter(x=>x.kind===k).length]).filter(x=>x[1]),few=allGone?list:list.slice(0,5)
+ return `<div class="row"><h2>While you were gone <small>${e(W.span(visit))}</small></h2><button type="button" class="mini" data-a="gotit" aria-label="Put this away">×</button></div>
+ <p class="sums">${count.map(([k,n])=>`<span class="g-${k}"><b>${n}</b> ${GONE[k][n===1&&k==='needs'?1:2]}</span>`).join('')}</p>
+ <div class="news">${few.map(x=>`<button type="button" class="g-${x.kind}" data-a="${e(x.a)}"><i aria-hidden="true">${GONE[x.kind][0]}</i><span><b>${e(x.name)}</b> ${GONE[x.kind][1]}<small>${e(ago(x.at))}${x.say?' · '+e(brief(x.say,90)):''}</small></span></button>`).join('')}</div>
+ ${!extra.marks?info('Review results could not be read just now.'):extra.reach>visit.since?info('Only the newest review results were read. Older ones may be missing.'):''}
+ <div class="pair">${list.length>few.length?btn('allgone','All '+list.length):''}${btn('gotit','Got it','gold')}</div>`
 }
 function thingBody(g){
- return crewOf(g).map(c=>`<section class="job t-${c.side}"><h3>${e(role(c.who))} · ${HOW[c.state]}</h3><p>${e(c.doing)}</p><p class="meta">${e(ago(c.seen))}</p></section>`).join('')+g.list.map(t=>{
+ return buildBox(buildFor(g.name))+crewOf(g).map(c=>`<section class="job t-${c.side}"><h3>${e(role(c.who))} · ${HOW[c.state]}</h3><p>${e(c.doing)}</p><p class="meta">${e(ago(c.seen))}</p></section>`).join('')+g.list.map(t=>{
   const x=says(t),mine=t.turn==='spitz'||!t.turn,f=flag(t)
   return `<section class="job t-${side(t)}"><h3>${e(t.title)}</h3><p class="meta">${e(withWho(t))}${t.at?' · '+e(ago(t.at)):''}${f?' · '+e(f[1]):''} · ${e(title(t.project))}</p>${x?.text?`<p>${e(x.text)}</p>`:''}
   <div class="acts">${t.remote?(mine?(askOf(t)?.elsewhere?'':btn('ask:'+t.id,'Read and answer','solid')):'')+btn('original:'+t.id,'Open the full task',mine&&!askOf(t)?.elsewhere?'':'solid')+btn('thread:'+t.id,'Timeline'):btn('open:'+t.id,'Open','solid')}</div></section>`
@@ -429,14 +497,24 @@ function followThing(){
  if(card){
   const c=crewNow().find(c=>c.key===card.dataset.crew)
   if(!c){close();return message('That worker has gone home.')}
-  $('popTitle').textContent=crewSays(c);updateHTML(card,crewCard(c));return
+  $('popTitle').textContent=crewSays(c);swap(card,crewCard(c));return
+ }
+ const game=$('pop').open&&$('content').querySelector('[data-build]')
+ if(game){
+  const b=extra.builds.find(b=>b.key===game.dataset.build)
+  if(!b){close();return message('That build was taken down.')}
+  $('popTitle').textContent=b.thing;swap(game,buildCard(b));return
  }
  const box=$('pop').open&&$('content').querySelector('[data-thing]')
  if(!box)return
  const g=things().find(g=>g.key===box.dataset.thing)
  if(!g){close();return message('That is no longer open on the board.')}
+ swap(box,thingBody(g))
+}
+// New words in an open card, with the reader's place and focus kept.
+function swap(box,html){
  const on=document.activeElement?.dataset?.a,top=$('pop').scrollTop
- updateHTML(box,thingBody(g))
+ updateHTML(box,html)
  if(on&&!document.activeElement?.dataset?.a)[...$('content').querySelectorAll('[data-a]')].find(b=>b.dataset.a===on)?.focus({preventScroll:true})
  $('pop').scrollTop=top
 }
@@ -648,6 +726,8 @@ function render(refresh=false){
  const visual=['office','galaxy','void'].includes(mode)
  $('visual').hidden=!visual;$('tools').hidden=!visual;$('table').hidden=visual
  $('wall').hidden=$('feed').hidden=mode!=='office'||unavailable
+ const back=mode==='office'&&!unavailable?awayPanel():''
+ $('away').hidden=!back;hold($('away'),back,'.news')
  if(unavailable){updateHTML($('wall'),'');updateHTML($('feed'),'')}
  else if(mode==='office'){hold($('wall'),wallPanel(),'.tiles');hold($('feed'),feedPanel(),'.news')}
  $('tools').innerHTML=(mode==='office'?[]:mode==='galaxy'?[['galaxy','All games'],['star:0','Locker'],['star:5','Arcade'],['star:9','Checkpoint'],['star:6','Studio'],['star:11','Handoffs']]:[['focus','New idea'],['projects','Projects']]).map(([a,t])=>btn(a,t)).join('')
@@ -734,14 +814,14 @@ async function startShow(){
  void awake()
 }
 // Nothing behind the show can be reached with the keyboard.
-const curtain=on=>{for(const el of [...document.querySelectorAll('header,footer,aside,#wall,#feed,#tools,#table')])el.inert=on}
+const curtain=on=>{for(const el of [...document.querySelectorAll('header,footer,aside,#wall,#feed,#away,#tools,#table')])el.inert=on}
 // The browser lets the screen sleep again after a tab was hidden, so ask each time it comes back.
 async function awake(){
  const mine=show
  if(!mine||document.hidden)return
  try{const lock=await navigator.wakeLock?.request('screen');if(show===mine)mine.lock=lock;else lock?.release()}catch{}
 }
-document.addEventListener('visibilitychange',()=>void awake())
+document.addEventListener('visibilitychange',()=>{void awake();if(ready&&!document.hidden){const was=visit?.back;look();if(visit?.back!==was)repaint({},pick())}})
 function endShow(){
  if(!show)return
  const {back,world,lock}=show;show=null
@@ -749,7 +829,7 @@ function endShow(){
  lock?.release?.().catch(()=>{})
  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})
  document.body.classList.remove('show','dip');$('card').hidden=$('showbar').hidden=$('lead').hidden=true
- mode=back;planet=world;centered=false;render();$('showgo').focus({preventScroll:true})
+ mode=back;planet=world;centered=false;look();render();$('showgo').focus({preventScroll:true})
 }
 function drawCard(){
  const s=show?.shot,now=show?.now
@@ -814,6 +894,10 @@ async function handle(a){
  if(k==='asks'){allAsks=true;return render(true)}
  if(k==='thing')return showThing(v)
  if(k==='crew')return showCrew(v)
+ if(k==='play')return // The link opens itself.
+ if(k==='build')return showBuild(v)
+ if(k==='allgone'){allGone=true;render(true);return $('away').querySelector('.news button:nth-child(6)')?.focus()}
+ if((k==='gotit'||k==='back')&&visit){visit.shut=k==='gotit';keepVisit();render(true);return (k==='back'?$('away').querySelector('.news button'):$('feed').querySelector('[data-a="back"]'))?.focus({preventScroll:k!=='back'})}
  if(k==='show')return show?endShow():startShow()
  if(k==='words'){quietShow=!quietShow;try{localStorage.setItem('office-show-quiet',quietShow?'1':'')}catch{};return drawCard()}
  if(k==='only'||mode==='office'&&['gpt','claude','decisions'].includes(k)){
@@ -993,7 +1077,7 @@ function receive(d){
  rev=d.rev
  try{external=M.board(d.rows);unavailable=false}
  catch{external=[];unavailable=true}
- if(unavailable){clearTimeout(timer);$('toast').hidden=true;$('toast').textContent='';vault.invalidate();extra=blank();shownExtra='';scene.forget();sending?.done({error:'The board connection dropped. Refresh before trying again.'})}
+ if(unavailable){clearTimeout(timer);$('toast').hidden=true;$('toast').textContent='';vault.invalidate();extra=blank();keepShots([]);shownExtra='';scene.forget();sending?.done({error:'The board connection dropped. Refresh before trying again.'})}
  else vault.sync(before,external)
  activity=unavailable?null:d.activity
  pending=!!d.pending
@@ -1005,7 +1089,7 @@ function receive(d){
   }
   seenFeed=true;lastReturn=Math.max(lastReturn,r?.at||0)
  }
- if(unavailable){play=null;close();if(show){show.shot=show.now=null;show.list=[];show.n=-1;show.was=false;drawCard()}}
+ if(unavailable){play=null;close();$('content').textContent='';if(show){show.shot=show.now=null;show.list=[];show.n=-1;show.was=false;drawCard()}}
  followThing()
  const thread=$('content').querySelector('[data-thread]')
  if($('pop').open&&thread){
@@ -1052,7 +1136,7 @@ function receive(d){
   if(t&&t.status!=='done'){taskId=t.id;filter='All';mode='now'}
   else if(t){mode='projects';current=t.project}
  }
- if(!$('vault')&&!$('content').querySelector('[data-ask],[data-fact],[data-thing],[data-crew]')&&old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
+ if(!$('vault')&&!$('content').querySelector('[data-ask],[data-fact],[data-thing],[data-crew],[data-build]')&&old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
  if(was===unavailable&&prior===JSON.stringify([external,activity,pending])&&!d.view&&!d.focus&&mode!=='office'){
   $('scope').textContent=source+$('scope').textContent.slice($('scope').textContent.indexOf(' / '))
   return
@@ -1091,9 +1175,9 @@ function repaint(d,old){
 let shownExtra=''
 function receiveExtra(d){
  if(unavailable||!ready)return
- extra={crew:Array.isArray(d.crew)?d.crew:[],stuck:new Map((d.stuck||[]).map(p=>[p.id,p])),facts:Array.isArray(d.facts)?K.link(d.facts):null,asks:new Map((d.asks||[]).map(a=>[a.id,a])),lines:new Map((d.lines||[]).map(l=>[l.id,l])),marks:Array.isArray(d.marks)?d.marks:null,gaps:Number(d.gaps)||0,ready:true}
- react()
- const raw=JSON.stringify([d.facts,d.asks,d.lines,d.marks,d.gaps,d.crew,d.stuck,Math.floor(Date.now()/3e5)]) // Ages move on by themselves.
+ extra={builds:Array.isArray(d.builds)?d.builds:[],holds:Array.isArray(d.holds)?d.holds:[],reach:Number(d.reach)||0,crew:Array.isArray(d.crew)?d.crew:[],stuck:new Map((d.stuck||[]).map(p=>[p.id,p])),facts:Array.isArray(d.facts)?K.link(d.facts):null,asks:new Map((d.asks||[]).map(a=>[a.id,a])),lines:new Map((d.lines||[]).map(l=>[l.id,l])),marks:Array.isArray(d.marks)?d.marks:null,gaps:Number(d.gaps)||0,ready:true}
+ keepShots(extra.builds);look();react()
+ const raw=JSON.stringify([d.facts,d.asks,d.lines,d.marks,d.gaps,d.crew,d.stuck,d.holds,d.reach,d.builds,[...pics.keys()],visit?.back,Math.floor(Date.now()/3e5)]) // Ages move on by themselves.
  if(raw===shownExtra)return
  shownExtra=raw;repaint({},pick());followThing();retell()
 }
@@ -1106,7 +1190,7 @@ function react(){
  const fresh=seen?all.filter(m=>m.at>seen):[]
  const m=fresh.find(m=>m.what==='live')||fresh[0]
  if(!m)return
- message((m.what==='live'?'Went live: ':'Passed review: ')+brief(taskById(m.id).title,70))
+ if(m.at>(visit?.back||0)||!awayPanel())message((m.what==='live'?'Went live: ':'Passed review: ')+brief(taskById(m.id).title,70))
  if(!paused)fx={what:m.what,start:clock,long:m.what==='live'?6:4}
 }
 if(embedded){
