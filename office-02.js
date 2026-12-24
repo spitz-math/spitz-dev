@@ -61,11 +61,13 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   const now=new Map(snapshot.map(t=>[t.id,t]))
   const asks=(extra.asks||[]).filter(a=>{const t=now.get(a.id);return t&&t.version===a.version&&t.status!=='done'&&(!t.turn||t.turn==='spitz')})
   const lines=(extra.lines||[]).filter(l=>{const t=now.get(l.id);return t&&t.version===l.version&&t.status!=='done'})
-  const marks=extra.marks&&extra.marks.filter(m=>now.has(m.id))
+  const marks=extra.marks&&extra.marks.filter(m=>now.has(m.id)),holds=(extra.holds||[]).filter(m=>now.has(m.id))
   const facts=extra.facts&&extra.facts.filter(f=>!now.has(f.id)||f.version>=now.get(f.id).version)
-  frame.contentWindow.postMessage({type:'one-extra',user:account,asks,lines,marks,facts,gaps:(extra.gaps||0)+(facts?extra.facts.length-facts.length:0),
-   crew:extra.crew||[],stuck:(extra.stuck||[]).filter(p=>{const t=now.get(p.id);return t&&t.status!=='done'&&p.seq<t.version})},host)
+  frame.contentWindow.postMessage({type:'one-extra',user:account,asks,lines,marks,holds,reach:extra.reach||0,facts,gaps:(extra.gaps||0)+(facts?extra.facts.length-facts.length:0),
+   crew:extra.crew||[],builds:(extra.builds||[]).map(b=>({...b,shot:b.pic&&desk.shot?.(b.pic)||null})),stuck:(extra.stuck||[]).filter(p=>{const t=now.get(p.id);return t&&t.status!=='done'&&p.seq<t.version})},host)
  }
+ let drawing=0
+ const drawn=()=>{if(!drawing)drawing=setTimeout(()=>{drawing=0;sendExtra()},200)} // Pictures that come close together are shown together.
  async function readExtra(){
   if(!desk||!opened||!shell.open||!snapshot||disabled||extraBusy)return
   const job=++extraJob,fresh=extraFresh,base=snapshot
@@ -76,6 +78,7 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   extraBusy=false
   if(!opened||!shell.open||!snapshot||disabled)return
   extra=data;sendExtra()
+  if(data?.builds?.some(b=>b.pic))void desk.pictures?.(data.builds,drawn).catch(()=>{})
   if(base!==snapshot)void readExtra() // The board moved while this was being read.
  }
  // One write at a time. The task has to match the board Spitz was looking at.

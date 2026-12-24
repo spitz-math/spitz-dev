@@ -20,7 +20,7 @@ test('a check-in is checked again before it goes on a tile',()=>{
 test('stuck means a hand-off nobody took, not a task parked after a pass',()=>{
  const p=(reason,o={})=>({reason,task_id:id(1),seq:4,hours:5.6,title:'SECRET',...o})
  A.deepEqual(D.stuckOf({problems:[p('not_delivered'),p('no_answer',{last_review:'pass'}),p('no_answer',{last_review:'hold'}),p('gone_quiet'),p('waiting_spitz'),p('waiting_chatgpt'),p('waiting_chatgpt',{hours:30}),p('review_loop'),p('not_delivered',{task_id:'x'})]}).map(x=>x.reason),['not_delivered','no_answer','review_loop'])
- A.deepEqual(D.stuckOf({problems:[p('not_delivered')]}),[{id:id(1),reason:'not_delivered',seq:4,hours:5}])
+ A.deepEqual(D.stuckOf({problems:[p('not_delivered'),p('no_answer'),p('review_loop')]},now).map(x=>[x.hours,(now-x.at)/36e5]),[[5,5.35],[5,5.6-3],[5,5.6]].map(([a,b])=>[a,Math.round(b*36e5)/36e5]))
  for(const x of [null,{},{problems:'x'},{problems:[null]}])A.deepEqual(D.stuckOf(x),[])
 })
 const fake=(crew,health)=>{
