@@ -9,9 +9,9 @@
 <h1 id="title" class="sr">The Office</h1>
 <div class="find"><input id="search" type="search" maxlength="160" autocomplete="off" enterkeyhint="search" aria-label="Search everything" placeholder="Search everything">
 <button data-a="quick" class="gold">＋ Idea</button></div>
-<div class="right"><button id="sound" data-a="radio">♫ Radio off</button><button class="mini" id="pause" data-a="motion" aria-label="Pause animation">Ⅱ</button></div></header>
+<div class="right"><button id="showgo" data-a="show" title="Big-screen show">▶ Show</button><button id="sound" data-a="radio">♫ Radio off</button><button class="mini" id="pause" data-a="motion" aria-label="Pause animation">Ⅱ</button></div></header>
 <main><div role="status" hidden id="warning"></div>
-<div class="workspace"><div class="left"><div id="visual"><canvas width="1440" height="900" id="art" aria-label="Interactive illustration. Equivalent controls follow."></canvas><div id="caption"></div></div><div id="tools"></div><div id="table"></div></div>
+<div class="workspace"><div class="left"><div id="visual"><canvas width="1440" height="900" id="art" aria-label="Interactive illustration. Equivalent controls follow."></canvas><div id="caption"></div><div id="card" hidden><b id="cardName"></b><span id="cardSay"></span></div><div id="lead" hidden></div><div id="showbar" hidden><button data-a="words" id="words">Hide words</button><button data-a="show">Exit</button></div></div><div id="tools"></div><div id="table"></div></div>
 <aside><div id="paper"></div></aside><section id="wall" aria-label="Everything we are making"></section><section id="feed" aria-label="What just happened"></section></div>
 <footer><span id="scope"></span><span id="storage">Opening local desk…</span><button data-a="help">How it works</button></footer></main>
 <dialog id="pop" aria-labelledby="popTitle"><div class="row"><h2 id="popTitle"></h2><button data-a="close" class="mini" aria-label="Close">×</button></div><div id="content"></div></dialog>

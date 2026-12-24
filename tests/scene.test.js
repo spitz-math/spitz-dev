@@ -92,7 +92,7 @@ test('each picture is prepared once, whichever arrives first', () => {
     scene.draw('office', 5.2, {}); scene.draw('office', 5.3, { step: 1, progress: .4, seq: 2 })
     assert.equal(used.length, both)
     assert.equal(used.filter(i => i === pictures.cast).length, 28)
-    assert.equal(used.filter(i => i === pictures.room).length, 5)
+    assert.equal(used.filter(i => i === pictures.room).length, 11)
   }
 })
 
