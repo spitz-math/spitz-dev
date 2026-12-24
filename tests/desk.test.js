@@ -34,7 +34,7 @@ function world(){
     if(state.after?.[n]){const f=state.after[n];delete state.after[n];d=d.map(x=>({...x}));f()}
     ok({data:d.map(x=>Object.fromEntries(cols.map(c=>{A.ok(c in x,n+'.'+c);return[c,x[c]]}))),count:cnt?count:null,error:null})}}
   return q}
- const sent=[],rpc=async(k,a)=>{sent.push([k,a]);return state.reply?state.reply(k,a):saved(k,a)}
+ const sent=[],rpc=async(k,a)=>{if(k==='studio_board_health')return state.health||{data:null,error:{message:'none'}};sent.push([k,a]);return state.reply?state.reply(k,a):saved(k,a)}
  const sb={from,rpc,auth:{getUser:async()=>({data:{user:{id:state.user}}})}}
  return {t,log,state,sent,desk:D.reader(sb,'me')}
 }

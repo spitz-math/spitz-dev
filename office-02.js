@@ -28,6 +28,7 @@ function officeFrameRows(snapshot){
    ({id,title,project,status,turn,version,updated_at})) ?? null
 }
 function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemory,desk=null){
+ const still=on=>{const page=document.documentElement;if(page?.style){page.style.overflow=on?'hidden':'';page.style.scrollbarGutter=on?'auto':''}}
  const host=location.origin,accept=officeLedger()
  let frame=null,snapshot=null,opened=false,focus='',view='',rev=0,at=0,disabled=false,expiry
  const shell=document.createElement('dialog')
@@ -62,7 +63,8 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   const lines=(extra.lines||[]).filter(l=>{const t=now.get(l.id);return t&&t.version===l.version&&t.status!=='done'})
   const marks=extra.marks&&extra.marks.filter(m=>now.has(m.id))
   const facts=extra.facts&&extra.facts.filter(f=>!now.has(f.id)||f.version>=now.get(f.id).version)
-  frame.contentWindow.postMessage({type:'one-extra',user:account,asks,lines,marks,facts,gaps:(extra.gaps||0)+(facts?extra.facts.length-facts.length:0)},host)
+  frame.contentWindow.postMessage({type:'one-extra',user:account,asks,lines,marks,facts,gaps:(extra.gaps||0)+(facts?extra.facts.length-facts.length:0),
+   crew:extra.crew||[],stuck:(extra.stuck||[]).filter(p=>{const t=now.get(p.id);return t&&t.status!=='done'&&p.seq<t.version})},host)
  }
  async function readExtra(){
   if(!desk||!opened||!shell.open||!snapshot||disabled||extraBusy)return
@@ -120,11 +122,13 @@ function attachStudio(button,account,openOriginal,galaxy,refresh,detail,readMemo
   focus=id;view=page;opened=false
   frame=document.createElement('iframe')
   frame.title='Spitz Studio'
+  frame.allow='fullscreen; screen-wake-lock' // For the big-screen show.
   frame.style.cssText='border:0;display:block;width:100%;height:calc(100% - 34px)'
   frame.src='./studio-office-02.html'
   shell.append(frame);shell.showModal()
+  still(true) // One scroll bar less, also behind the big-screen show.
  }
- shell.onclose=()=>{if(shell.open)return;try{sessionStorage.setItem('office-closed','1')}catch{}generation++;pending=false;activity=null;extraJob++;extraBusy=false;extra=null;extraFresh=true;desk?.reset();frame?.remove();frame=null;opened=false;focus=''}
+ shell.onclose=()=>{if(shell.open)return;still(false);try{sessionStorage.setItem('office-closed','1')}catch{}generation++;pending=false;activity=null;extraJob++;extraBusy=false;extra=null;extraFresh=true;desk?.reset();frame?.remove();frame=null;opened=false;focus=''}
  window.addEventListener('message',ev=>{
   if(disabled||!frame||!shell.open||ev.origin!==host||ev.source!==frame.contentWindow)return
   if(ev.data?.type==='one-memory-read')void readProject(ev.data)

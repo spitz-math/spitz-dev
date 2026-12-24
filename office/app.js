@@ -26,6 +26,7 @@ const role=x=>(R.allowed(x)?R.destinations[x]:null)||({spitz:'Spitz',claude:'Cla
 const embedded=window.parent!==window && location.protocol==='https:'
 let sceneData={},s,db,user,channel,external=[],source='Private desk',mode='office',section='home',current='spitz-studio',node=11,filter='All',taskId='',idea='',memo,clock=0,hover='',paused=matchMedia('(prefers-reduced-motion: reduce)').matches,play=null,last=0,dirty=true,saving=false,stale=false,timer,ready=false
 let activity=null, pending=false, lastReturn='', seenFeed=false
+let show=null,quietShow=false
 let hours=8,focusProject=''
 let digestFeed=null
 // Compare the escaped source, since reading innerHTML normalizes quotes and entities.
@@ -36,18 +37,18 @@ function updateHTML(el,html){
  rendered.set(el,html)
 }
 // Reviewed summaries, questions for Spitz and review results. All of it is dropped when the board is lost.
-const blank=()=>({facts:null,asks:new Map(),lines:new Map(),marks:null,ready:false})
+const blank=()=>({crew:[],stuck:new Map(),facts:null,asks:new Map(),lines:new Map(),marks:null,ready:false})
 let extra=blank(),factLimit=8,searching=false,wentOut=new Set(),sending=null,sendJob=0,fx=null
 // The open planet in the Galaxy: a number, 'all' for the list of them, or null when a star is open.
 let planet='all',centered=false
 let unavailable=embedded,partial=false,rev=0,loading,boardTime=0,arrivals=[]
 const starFor=id=>s.info[id]?.i??({'spitz-arcade':5,'spitz-studio':6,checkpoint:9,locker:0}[id]??3)
-let gamesFor=null,gamesSeen
+let gamesFor=null,crewFor=null,gamesSeen
 // A title that cannot be read costs only the new names. The planets fall back to their public ones.
 const games=()=>{
- if(gamesFor!==external){
-  let found;try{found=M.games(external)}catch{found=M.games([])}
-  gamesSeen=found;gamesFor=external
+ if(gamesFor!==external||crewFor!==extra.crew){
+  let found;try{found=M.games([...external,...extra.crew.filter(c=>Date.now()-c.seen<24*HOUR).map(c=>({title:c.thing,at:c.seen}))])}catch{found=M.games([])}
+  gamesSeen=found;gamesFor=external;crewFor=extra.crew
  }
  return gamesSeen
 }
@@ -71,25 +72,60 @@ const findIdea=()=>s.ideas.find(x=>x.id===idea)
 const projList=()=>Object.keys(s.info).map(id=>[id,title(id)])
 const tag=t=>aside(t)?'Set aside':!t.turn?'Pick an owner':R.route(s,t).state
 const message=t=>{
+ if(show&&quietShow)return // Hidden words stay hidden.
  if($('pop').open){$('formError').textContent=t;return}
  clearTimeout(timer);$('toast').textContent=t;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,4300)
 }
 function pop(name,html){
  $('toast').hidden=true;$('popTitle').textContent=name;$('content').innerHTML=html+'<p id="formError" role="alert"></p>';if(!$('pop').open)$('pop').showModal()
- if($('content').querySelector('[data-thread],[data-receipt-status],[data-fact],[data-ask],[data-thing]')){
+ if($('content').querySelector('[data-thread],[data-receipt-status],[data-fact],[data-ask],[data-thing],[data-crew]')){
   $('pop').scrollTop=0
   $('pop').querySelector('[data-a="close"]').focus({preventScroll:true})
  }
 }
 function close(){if($('pop').open)$('pop').close()}
 function explain(){pop('How it works',`<p><b>Needs you</b> lists every question and task waiting on you. Tap one to read it and answer, and it goes back to Claude or ChatGPT. The × sets it aside on this device until something on it changes.</p>
-<p><b>In the works</b> is everything on the board that Claude or ChatGPT has, one tile for each thing. Tap a tile for every job behind it. Work that is not on the board does not show here.</p>
+<p><b>In the works</b> is everything on the board that Claude or ChatGPT has, one tile for each thing. Tap a tile for every job behind it.</p>
+<p><b>The crew.</b> Every AI that checks in gets a character in the room, with the planet of its game over its head, and a ship in the Galaxy while it works. A green dot means it checked in within the hour. After three hours without a word it naps, after a day it goes home. One that is waiting for you stays three days. A worker that never checks in does not show.</p>
+<p><b>Show</b> fills the screen and tours the room and the Galaxy by itself. Esc, or a tap on the picture, ends it. Hide words takes every name off the screen.</p>
 <p>An answer here is never a go-ahead for a merge, a release or anything that costs money. Those still need your words in chat.</p>
 <p><b>Search</b> looks through reviewed summaries, tasks, posts and your own notes at once. A replaced decision always leads to the current one. Tap a star in the Galaxy to see what was decided there.</p>
 <p><b>Ideas</b> wait on their own page. Send one to Claude or ChatGPT and it becomes a real task on the board.</p>
 <p><b>The room</b> follows the board. A rocket and a trophy mean something went live. The cat stamps a review that passed. A name on a tile is whose turn it is, not who is online.</p>
 <p>Star Mail pairs a hand-off with its reply. A board read shows access only, never that a chat started.</p>
 <p>Notes and ideas stay in this browser. Never enter passwords or student information.</p>${btn('backup','Export my notes and ideas')}`)}
+// The crew: every AI that checked in, also the ones whose work is not on the board.
+// A check-in is a sign on a desk, so an old one stops counting: an hour without a word is quiet, three is asleep, a day is gone.
+const HOUR=36e5
+function crewNow(){
+ const now=Date.now()
+ return extra.crew.map((c,look)=>{
+  const age=now-c.seen,away=c.state==='needs_spitz'?72*HOUR:24*HOUR
+  if(age>away)return null
+  const state=c.state==='needs_spitz'?'needs':c.state==='resting'||age>3*HOUR?'asleep':c.state==='working'&&age<=HOUR?'working':'waiting'
+  return {...c,look,state,side:SIDE[c.who]||'claude',game:games().findIndex(g=>g.about(c.thing))}
+ }).filter(Boolean)
+}
+const RANK={working:0,needs:1,waiting:2,asleep:3}
+const byRank=(a,b)=>RANK[a.state]-RANK[b.state]||b.seen-a.seen
+const HOW={working:'Working now',needs:'Needs you',waiting:'Waiting',asleep:'Resting'}
+const crewSays=c=>HOW[c.state]+' · '+ago(c.seen)
+// A worker belongs to the thing on the wall with the same name, or about the same game.
+const crewOf=g=>crewNow().filter(c=>M.thing(c.thing).toLowerCase()===g.name.toLowerCase()||c.game>=0&&games()[c.game].about(g.name)).sort(byRank)
+function crewCard(c){
+ const g=things().find(g=>crewOf(g).some(x=>x.key===c.key))
+ return heading(role(c.who),c.thing)+`<p class="lead">${e(c.doing)}</p><p class="meta">${e(crewSays(c))}${c.state==='working'&&c.since<c.seen-6e4?' · Since '+e(atTime(c.since).replace(/:\d\d(?= |$)/,'')):''}</p>`+
+  (g?btn('thing:'+g.list[0].id,'Open its board task','solid full'):info('This one has no task on the board. It works in its own project chat.'))+(c.game>=0?btn('game:'+c.game,'See its planet','full'):'')
+}
+function showCrew(k){
+ const c=crewNow().find(c=>c.key===k)
+ if(!c)return message('That worker has gone home.')
+ pop(crewSays(c),`<div data-crew="${e(k)}">${crewCard(c)}</div>`)
+}
+function crewTile(c){
+ return `<button type="button" class="tile t-${c.side} is-${c.state} ${only&&only!==c.side?'dim':''}" data-a="crew:${e(c.key)}"><span class="top"><b>${e(c.thing)}</b>${c.state==='working'?'<i class="live" aria-hidden="true"></i>':''}</span>
+ <span class="say">${e(c.doing)}</span><span class="foot"><span>${e(role(c.who))} · ${e(ago(c.seen).replace(' ago',''))}</span><em class="${c.state==='working'?'good':c.state==='needs'?'warn':'off'}">${HOW[c.state]}</em></span></button>`
+}
 function openDB(){
  return new Promise((ok,bad)=>{
  const req=indexedDB.open('spitz-one-v1',1)
@@ -313,7 +349,9 @@ function says(t){
 }
 const QUIET=3
 function flag(t){
- const v=says(t)?.verdict
+ const v=says(t)?.verdict,stuck=extra.stuck.get(t.id)
+ if(stuck?.reason==='review_loop')return ['warn','Review loop']
+ if(stuck&&(stuck.reason==='not_delivered'||stuck.reason==='no_answer'))return ['bad',stuck.reason==='no_answer'?'No answer '+stuck.hours+' h':'Not delivered']
  if(t.status==='blocked')return ['bad','Blocked']
  if(v==='hold')return ['warn','Needs fixes']
  if(v==='pass')return ['good','Passed']
@@ -329,11 +367,16 @@ let only=''
 const things=()=>M.wall(tasks())
 // Everything shows once. A thing with every job waiting on you sits under Needs you, until you set it aside.
 const moving=()=>{const mine=new Set(decisions().map(t=>t.id));return things().filter(g=>g.list.some(t=>!mine.has(t.id)))}
+// Trouble on any job of a thing shows, not only on its newest one.
+const worst=g=>{const all=g.list.map(flag);return all.find(f=>f?.[0]==='bad')||all.find(f=>f?.[0]==='warn')||all[0]}
+const working=g=>crewOf(g).filter(c=>c.state==='working')
+const sidesOf=g=>[...new Set([...g.list.map(side),...working(g).map(c=>c.side)])]
 function tile(g){
- const t=g.list[0],f=flag(t),n=g.list.length,line=says(t)?.text||(t.remote&&!extra.ready?'Reading…':t.title)
- const sides=[...new Set(g.list.map(side))]
- return `<button type="button" class="tile t-${side(t)} ${only&&!sides.includes(only)?'dim':''}" data-a="thing:${e(t.id)}"><span class="top"><b>${e(nameOf(g))}</b>${n>1?`<small>${n} jobs${side(t)!=='spitz'&&sides.includes('spitz')?' · <i>'+g.list.filter(t=>side(t)==='spitz').length+' yours</i>':''}</small>`:''}</span>
- <span class="say">${e(line)}</span><span class="foot"><span>${e(!t.turn?'Needs an owner':t.turn==='spitz'?'You':role(t.turn))}${t.at?' · '+e(ago(t.at).replace(' ago','')):''}</span>${f?`<em class="${f[0]}">${e(f[1])}</em>`:''}</span></button>`
+ const t=g.list[0],on=working(g)[0],busy=!!on,own=busy?on.side:side(t),bad=worst(g),f=busy&&!['bad','warn'].includes(bad?.[0])?['good','Working now']:bad,n=g.list.length
+ const line=busy&&on.seen>(t.at||0)?on.doing:says(t)?.text||(t.remote&&!extra.ready?'Reading…':t.title)
+ const sides=sidesOf(g)
+ return `<button type="button" class="tile t-${own} ${busy?'is-working':''} ${only&&!sides.includes(only)?'dim':''}" data-a="thing:${e(t.id)}"><span class="top"><b>${e(nameOf(g))}</b>${n>1?`<small>${n} jobs${side(t)!=='spitz'&&sides.includes('spitz')?' · <i>'+g.list.filter(t=>side(t)==='spitz').length+' yours</i>':''}</small>`:''}${busy?'<i class="live" aria-hidden="true"></i>':''}</span>
+ <span class="say">${e(line)}</span><span class="foot"><span>${e(busy?role(on.who):!t.turn?'Needs an owner':t.turn==='spitz'?'You':role(t.turn))}${busy||t.at?' · '+e(ago(busy?on.seen:t.at).replace(' ago','')):''}</span>${f?`<em class="${f[0]}">${e(f[1])}</em>`:''}</span></button>`
 }
 // Things finished in the last week with nothing else open under the same name.
 function finished(){
@@ -341,9 +384,14 @@ function finished(){
  return M.wall(done().filter(t=>t.at>=Date.now()-7*DAY)).filter(g=>!open.has(g.key)).slice(0,6)
 }
 function wallPanel(){
- const over=finished(),all=moving(),n=countdown(),count=k=>all.filter(g=>g.list.some(t=>side(t)===k)).length
- return `<div class="bar" role="group" aria-label="Show"><h2>In the works <em>${all.length}</em></h2>${[['','All',''],['claude','Claude',count('claude')],['gpt','ChatGPT',count('gpt')]].map(([k,l,c])=>`<button type="button" class="k-${k||'all'}" data-a="only:${k}" aria-pressed="${only===k}">${l}${c===''?'':` <b>${c}</b>`}</button>`).join('')}${n===null?'':'<span class="sticker">'+(n?n+(n===1?' day':' days')+' to January 11':'Launch day')+'</span>'}</div>
- <div class="tiles ${all.length>8?'many':''}">${all.map(tile).join('')||info(tasks().length?'Everything open is waiting on you.':'Nothing open on the board.')}</div>
+ const over=finished(),all=moving(),n=countdown(),crew=crewNow(),busy=crew.filter(c=>c.state==='working').length
+ // A worker with no task on the board gets a tile of its own. Everyone who is working comes first.
+ const taken=new Set(all.flatMap(g=>crewOf(g).map(c=>c.key))),solo=crew.filter(c=>!taken.has(c.key)).sort(byRank)
+ const count=k=>all.filter(g=>sidesOf(g).includes(k)).length+solo.filter(c=>c.side===k).length
+ const live=g=>!!working(g).length
+ const wall=[...all.filter(live).map(tile),...solo.filter(c=>c.state!=='asleep').map(crewTile),...all.filter(g=>!live(g)).map(tile),...solo.filter(c=>c.state==='asleep').map(crewTile)]
+ return `<div class="bar" role="group" aria-label="Show"><h2>In the works <em>${wall.length}</em></h2>${busy?`<span class="now"><i class="live" aria-hidden="true"></i>${busy} working</span>`:''}${[['','All',''],['claude','Claude',count('claude')],['gpt','ChatGPT',count('gpt')]].map(([k,l,c])=>`<button type="button" class="k-${k||'all'}" data-a="only:${k}" aria-pressed="${only===k}">${l}${c===''?'':` <b>${c}</b>`}</button>`).join('')}${n===null?'':'<span class="sticker">'+(n?n+(n===1?' day':' days')+' to January 11':'Launch day')+'</span>'}</div>
+ <div class="tiles ${wall.length>8?'many':''}">${wall.join('')||info(tasks().length?'Everything open is waiting on you.':'Nothing open on the board.')}</div>
  ${over.length?`<div class="done"><h3>Finished lately</h3>${over.map(g=>`<button type="button" class="tile over ${only?'dim':''}" data-a="original:${e(g.list[0].id)}" aria-label="Finished: ${e(g.list[0].title)}"><span class="top"><b>✓ ${e(nameOf(g))}</b><small>${e(ago(g.list[0].at))}</small></span></button>`).join('')}</div>`:''}`
 }
 // Launches, passed reviews, finished tasks and hand-offs in one list, newest first.
@@ -362,7 +410,7 @@ function feedPanel(){
  <div class="links">${btn('catch','Catch up')}${btn('trophies','Trophies')}${btn('mail','Star Mail')}${btn('pet','Pet the cat')}</div>`
 }
 function thingBody(g){
- return g.list.map(t=>{
+ return crewOf(g).map(c=>`<section class="job t-${c.side}"><h3>${e(role(c.who))} · ${HOW[c.state]}</h3><p>${e(c.doing)}</p><p class="meta">${e(ago(c.seen))}</p></section>`).join('')+g.list.map(t=>{
   const x=says(t),mine=t.turn==='spitz'||!t.turn,f=flag(t)
   return `<section class="job t-${side(t)}"><h3>${e(t.title)}</h3><p class="meta">${e(withWho(t))}${t.at?' · '+e(ago(t.at)):''}${f?' · '+e(f[1]):''} · ${e(title(t.project))}</p>${x?.text?`<p>${e(x.text)}</p>`:''}
   <div class="acts">${t.remote?(mine?(askOf(t)?.elsewhere?'':btn('ask:'+t.id,'Read and answer','solid')):'')+btn('original:'+t.id,'Open the full task',mine&&!askOf(t)?.elsewhere?'':'solid')+btn('thread:'+t.id,'Timeline'):btn('open:'+t.id,'Open','solid')}</div></section>`
@@ -377,6 +425,12 @@ function showThing(id){
 }
 // An open tile follows the board. It closes only when its own work is gone.
 function followThing(){
+ const card=$('pop').open&&$('content').querySelector('[data-crew]')
+ if(card){
+  const c=crewNow().find(c=>c.key===card.dataset.crew)
+  if(!c){close();return message('That worker has gone home.')}
+  $('popTitle').textContent=crewSays(c);updateHTML(card,crewCard(c));return
+ }
  const box=$('pop').open&&$('content').querySelector('[data-thing]')
  if(!box)return
  const g=things().find(g=>g.key===box.dataset.thing)
@@ -502,6 +556,8 @@ function galaxy(){
  if(query())return '<div class="row"><h2>Search</h2>'+btn('clear','Clear')+'</div>'+list
  const all=btn('galaxy','‹ All 21 games','full')
  if(planet==='all')return heading('Galaxy','All 21 games')+`<div class="list planets">${scene.worlds.map((_,i)=>i).sort((a,b)=>!!gameTasks(b).length-!!gameTasks(a).length).map(i=>{const open=gameTasks(i),you=open.filter(t=>side(t)==='spitz').length
+  const on=crewNow().filter(c=>c.game===i&&c.state==='working')[0]
+  if(on)return row('game:'+i,gameName(i),'Working now · '+on.doing)
   return row('game:'+i,gameName(i),!open.length?'Nothing open':counted(open.length,'open job')+' · '+(you?you+' with you':withWho(open[0])))}).join('')}</div>`+sep+starSelect(node)+btn('star:'+node,'Open this star','full')+btn('vault','Project history','full')
  if(planet!==null)return heading('Galaxy',gameName(planet))+list+sep+all+btn('note','＋ Save a note','full')
  return heading('Galaxy',notes[node][0])+list+sep+starSelect(node)+btn('note','＋ Save a note','full')+btn('vault','Project history','full')+all
@@ -582,7 +638,8 @@ function render(refresh=false){
  if(!ready)return
  dirty=true
  const open=tasks()
- sceneData={trophies:launches().length,days:countdown(),counts:{mail:returns().length,claude:open.filter(t=>t.turn==='claude_thread').length,gpt:open.filter(t=>t.turn==='chatgpt_chat').length,decisions:decisions().length},
+ const crew=crewNow()
+ sceneData={...season(),crew:crew.filter(c=>c.side!=='spitz').sort(byRank).slice(0,15),ships:crew.filter(c=>c.state==='working'),trophies:launches().length,days:countdown(),counts:{mail:returns().length,claude:open.filter(t=>t.turn==='claude_thread').length,gpt:open.filter(t=>t.turn==='chatgpt_chat').length,decisions:decisions().length},
    games:mode==='galaxy'?scene.worlds.map((_,i)=>({name:gameName(i),you:gameTasks(i).filter(t=>side(t)==='spitz').length})):[]}
  $('tabs').innerHTML=TABS.map(k=>`<button data-a="${k}" aria-pressed="${mode===k}">${k==='office'?'Office':k==='galaxy'?'Galaxy':pages[k]}</button>`).join('')
  $('scope').textContent=source+(partial?' · Latest 200 tasks':'')+' / '+(mode==='galaxy'?(extra.facts?extra.facts.length+' reviewed notes · ':'')+s.notes.length+' of your own':mode==='void'?counted(s.ideas.length,'idea'):tasks().length+(unavailable?' local assignments':' open assignments'))
@@ -613,6 +670,7 @@ function render(refresh=false){
 function tick(ts){
  const dt=last?Math.min(.1,(ts-last)/1000):0
  born||=ts;if(external.length||ts-born>2500)scene.load(mode)
+ stepShow(ts)
  if(dirty||!paused&&ts-last>=40){
   last=ts;dirty=false
   if(!paused)clock+=dt
@@ -633,11 +691,104 @@ function tick(ts){
    const size=need>0?Math.min(1,Math.ceil(need*8)/8):1,wide=Math.round(1440*size)
    if(art.width!==wide){art.width=wide;art.height=Math.round(900*size)}
    o.size=size;o.plain=mode==='office'&&r.width<800 // Desk names are only drawn where they can be read.
+   if(show){o.quiet=quietShow;o.cam=show.cam;o.plain=true;o.hover='';o.step=null;o.wait=0;o.games=o.games.map(g=>({...g,you:0}));if(show.now?.game>=0&&mode==='galaxy')o.game=show.now.game}
    scene.draw(mode,clock,o)
   }
  }
  requestAnimationFrame(tick)
 }
+
+// December and the first days of January. The night of New Year gets fireworks.
+function season(d=new Date()){
+ const m=d.getMonth(),n=d.getDate()
+ return {season:m===11||m===0&&n<6?'winter':m===9&&n>9?'pumpkins':'',party:m===11&&n===31||m===0&&n===1}
+}
+// The big-screen show: the room and the Galaxy by turns, one worker at a time, with what each is doing.
+// With motion off it cuts between still pictures.
+// A picture keeps no words. It knows whose they are and asks for them again: what tells() returns is what the board says now,
+// and null once there is nothing left to say, which ends the picture.
+function shots(){
+ if(unavailable)return [{view:'office',long:5,k:1.06,at:()=>[720,430],tells:()=>unavailable?{name:'spitz.dev',say:'Reconnecting…',side:'spitz'}:null}]
+ const busy=()=>crewNow().filter(c=>c.state!=='asleep'),flies=c=>c.state==='working'&&c.game>=0
+ const all=busy().sort((a,b)=>(a.game<0)-(b.game<0)||byRank(a,b)),flying=all.filter(flies),near=all.slice(0,4)
+ const tells=(key,ok=()=>true)=>()=>{const c=busy().find(c=>c.key===key&&ok(c));return c?{name:c.thing,say:c.state==='needs'?role(c.who)+' · Waiting for Spitz':c.doing,side:c.side,game:c.game}:null}
+ const room=near.map(c=>({view:'office',long:8,k:2.5,at:()=>scene.spotOf(c.key)||[720,430],lift:70,tells:tells(c.key,c=>scene.spotOf(c.key))})) // Places are known once the room is drawn.
+ const sky=[...flying.filter(c=>!near.includes(c)),...flying.filter(c=>near.includes(c))].slice(0,4).map(c=>({view:'galaxy',long:8,k:2.3,at:now=>scene.worlds[now.game].slice(0,2),tells:tells(c.key,flies)}))
+ const went=()=>{
+  const x=launches().find(x=>x.at>Date.now()-7*DAY),t=x&&taskById(x.id),line=t&&says(t)
+  return x?{name:'Went live',say:brief(line?.verdict==='live'?line.text:x.text,120),side:'spitz'}:null
+ }
+ const count=()=>{const n=busy().filter(c=>c.state==='working').length;return {name:'spitz.dev',say:n?counted(n,'AI worker')+' at work right now':'The studio is quiet',side:'spitz'}}
+ return [{view:'office',long:10,k:1.06,at:()=>[720,430],tells:count},...room,{view:'office',long:8,k:2.2,at:()=>scene.trophies,tells:went},
+  {view:'galaxy',long:10,k:1.05,at:()=>[720,450],tells:()=>({name:'The Galaxy',say:'21 games, one universe',side:'spitz'})},...sky]
+}
+async function startShow(){
+ if(unavailable)return message('The board is not connected.')
+ close();try{quietShow=!!localStorage.getItem('office-show-quiet')}catch{}
+ show={back:mode,world:planet,list:[],n:-1,t0:0,cam:{x:720,y:450,k:1},shot:null,now:null,ts:0}
+ document.body.classList.add('show');$('showbar').hidden=$('lead').hidden=false
+ curtain(true);$('showbar').lastElementChild.focus({preventScroll:true})
+ const mine=show
+ try{await document.documentElement.requestFullscreen?.()}catch{} // A phone keeps it inside the page.
+ if(show!==mine){if(!show&&document.fullscreenElement)document.exitFullscreen().catch(()=>{});return}
+ void awake()
+}
+// Nothing behind the show can be reached with the keyboard.
+const curtain=on=>{for(const el of [...document.querySelectorAll('header,footer,aside,#wall,#feed,#tools,#table')])el.inert=on}
+// The browser lets the screen sleep again after a tab was hidden, so ask each time it comes back.
+async function awake(){
+ const mine=show
+ if(!mine||document.hidden)return
+ try{const lock=await navigator.wakeLock?.request('screen');if(show===mine)mine.lock=lock;else lock?.release()}catch{}
+}
+document.addEventListener('visibilitychange',()=>void awake())
+function endShow(){
+ if(!show)return
+ const {back,world,lock}=show;show=null
+ curtain(false);close();$('cardName').textContent=$('cardSay').textContent=''
+ lock?.release?.().catch(()=>{})
+ if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})
+ document.body.classList.remove('show','dip');$('card').hidden=$('showbar').hidden=$('lead').hidden=true
+ mode=back;planet=world;centered=false;render();$('showgo').focus({preventScroll:true})
+}
+function drawCard(){
+ const s=show?.shot,now=show?.now
+ $('card').hidden=!now||quietShow;$('words').textContent=quietShow?'Show words':'Hide words'
+ $('cardName').textContent=now?.name||'';$('cardSay').textContent=now?.say||''
+ if(!now)return
+ $('card').className='t-'+now.side+(s.view==='galaxy'&&s.k>2&&s.at(now)[1]>520?' high':'') // Out of the way of the planet it talks about.
+ $('lead').textContent=quietShow?'':new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})
+}
+// The words follow the board while a picture is up: on every read, and each second, since a worker can also go quiet by the clock.
+function retell(){
+ if(!show?.shot)return
+ const now=show.shot.tells(),before=JSON.stringify(show.now)
+ if(!now){show.shot=show.now=null;drawCard();dirty=true;return stepShow(show.ts)}
+ show.now=now
+ if(JSON.stringify(now)!==before){drawCard();dirty=true}
+}
+const ease=x=>x<.5?4*x*x*x:1-(2-2*x)**3/2
+function stepShow(ts){
+ if(!show)return
+ show.ts=ts
+ if(!show.shot||(ts-show.t0)/1000/show.shot.long>=1){
+  // Pictures with nothing left to say are skipped. Every list starts with one that always has something.
+  let next,now
+  do{
+   if(++show.n>=show.list.length){show.list=shots();show.n=0}
+   next=show.list[show.n];now=next.tells()
+  }while(!now)
+  const cut=!show.was||next.view!==mode
+  show.from=cut?null:{...show.cam};show.shot=next;show.now=now;show.was=true;show.t0=show.told=ts
+  if(cut){mode=next.view;planet='all';render();document.body.classList.remove('dip');void $('art').offsetWidth;document.body.classList.add('dip')}
+  drawCard();dirty=true
+ }else if(ts-show.told>=1000){show.told=ts;const was=show.shot;retell();if(show.shot!==was)return}
+ const s=show.shot,q=Math.min(1,(ts-show.t0)/1000/s.long),[x,y]=s.at(show.now),to={x,y:y-(s.lift||0),k:s.k}
+ if(paused){show.cam=to;return}
+ const a=show.from||{x:720,y:450,k:1},m=show.from?ease(Math.min(1,q*s.long/2.4)):1,push=1+.05*q
+ show.cam={x:a.x+(to.x-a.x)*m,y:a.y+(to.y-a.y)*m,k:(a.k+(to.k-a.k)*m)*push}
+}
+document.addEventListener('fullscreenchange',()=>{if(show&&!document.fullscreenElement)endShow()})
 
 function go(view,world=view==='galaxy'?'all':null){planet=world;close();$('search').value='';factLimit=8;allAsks=false;mode=view;section='home';play=null;hover='';memo=null;idea='';render()}
 function addForm(p='',defaultTitle=''){
@@ -662,6 +813,9 @@ async function handle(a){
  if(k==='ask')return showAsk(v,Number(j)||0)
  if(k==='asks'){allAsks=true;return render(true)}
  if(k==='thing')return showThing(v)
+ if(k==='crew')return showCrew(v)
+ if(k==='show')return show?endShow():startShow()
+ if(k==='words'){quietShow=!quietShow;try{localStorage.setItem('office-show-quiet',quietShow?'1':'')}catch{};return drawCard()}
  if(k==='only'||mode==='office'&&['gpt','claude','decisions'].includes(k)){
   if(k==='decisions')return $('paper').querySelector('.read')?.focus()
   const to=k==='only'?v:k
@@ -812,7 +966,9 @@ document.addEventListener('input',ev=>{
  if(mode!=='galaxy'||!!query()!==searching||memo){if(query()||mode==='galaxy'){mode='galaxy';memo=null;render()}}
  else archiveList()
 })
-document.addEventListener('keydown',ev=>{if(ev.target.id==='search'&&ev.key==='Enter'){ev.preventDefault();ev.target.blur()}})
+document.addEventListener('keydown',ev=>{
+ if(show&&ev.key==='Escape'){ev.preventDefault();return endShow()}
+ if(ev.target.id==='search'&&ev.key==='Enter'){ev.preventDefault();ev.target.blur()}})
 document.addEventListener('change',ev=>{
  if(ev.target.name==='digestProject'){
   focusProject=ev.target.value;render()
@@ -828,16 +984,16 @@ function at(ev){
  // object-position in theme.css: centered across, and .3 down when the room is trimmed.
  return scene.find((ev.clientX-r.left-r.width/2)/k+720,(ev.clientY-r.top-(r.height-900*k)*(fit==='cover'?.3:.5))/k)
 }
-canvas.addEventListener('pointermove',ev=>{const on=at(ev)||'';if(on===hover)return;hover=on;canvas.style.cursor=on?'pointer':'default';dirty=true})
+canvas.addEventListener('pointermove',ev=>{if(show)return;const on=at(ev)||'';if(on===hover)return;hover=on;canvas.style.cursor=on?'pointer':'default';dirty=true})
 canvas.addEventListener('pointerleave',()=>{if(!hover)return;hover='';canvas.style.cursor='default';dirty=true})
-canvas.addEventListener('click',safe(ev=>handle(at(ev))))
+canvas.addEventListener('click',safe(ev=>show?endShow():handle(at(ev))))
 // Only volatile, normalized rows enter the view. Local content remains account-scoped.
 function receive(d){
  const old=pick(),before=external,prior=JSON.stringify([external,activity,pending]),was=unavailable
  rev=d.rev
  try{external=M.board(d.rows);unavailable=false}
  catch{external=[];unavailable=true}
- if(unavailable){vault.invalidate();extra=blank();shownExtra='';scene.forget();sending?.done({error:'The board connection dropped. Refresh before trying again.'})}
+ if(unavailable){clearTimeout(timer);$('toast').hidden=true;$('toast').textContent='';vault.invalidate();extra=blank();shownExtra='';scene.forget();sending?.done({error:'The board connection dropped. Refresh before trying again.'})}
  else vault.sync(before,external)
  activity=unavailable?null:d.activity
  pending=!!d.pending
@@ -849,7 +1005,7 @@ function receive(d){
   }
   seenFeed=true;lastReturn=Math.max(lastReturn,r?.at||0)
  }
- if(unavailable){play=null;close()}
+ if(unavailable){play=null;close();if(show){show.shot=show.now=null;show.list=[];show.n=-1;show.was=false;drawCard()}}
  followThing()
  const thread=$('content').querySelector('[data-thread]')
  if($('pop').open&&thread){
@@ -896,7 +1052,7 @@ function receive(d){
   if(t&&t.status!=='done'){taskId=t.id;filter='All';mode='now'}
   else if(t){mode='projects';current=t.project}
  }
- if(!$('vault')&&!$('content').querySelector('[data-ask],[data-fact],[data-thing]')&&old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
+ if(!$('vault')&&!$('content').querySelector('[data-ask],[data-fact],[data-thing],[data-crew]')&&old?.remote&&!external.some(t=>t.id===old.id&&t.version===old.version))close()
  if(was===unavailable&&prior===JSON.stringify([external,activity,pending])&&!d.view&&!d.focus&&mode!=='office'){
   $('scope').textContent=source+$('scope').textContent.slice($('scope').textContent.indexOf(' / '))
   return
@@ -935,11 +1091,11 @@ function repaint(d,old){
 let shownExtra=''
 function receiveExtra(d){
  if(unavailable||!ready)return
- extra={facts:Array.isArray(d.facts)?K.link(d.facts):null,asks:new Map((d.asks||[]).map(a=>[a.id,a])),lines:new Map((d.lines||[]).map(l=>[l.id,l])),marks:Array.isArray(d.marks)?d.marks:null,gaps:Number(d.gaps)||0,ready:true}
+ extra={crew:Array.isArray(d.crew)?d.crew:[],stuck:new Map((d.stuck||[]).map(p=>[p.id,p])),facts:Array.isArray(d.facts)?K.link(d.facts):null,asks:new Map((d.asks||[]).map(a=>[a.id,a])),lines:new Map((d.lines||[]).map(l=>[l.id,l])),marks:Array.isArray(d.marks)?d.marks:null,gaps:Number(d.gaps)||0,ready:true}
  react()
- const raw=JSON.stringify([d.facts,d.asks,d.lines,d.marks,d.gaps])
+ const raw=JSON.stringify([d.facts,d.asks,d.lines,d.marks,d.gaps,d.crew,d.stuck,Math.floor(Date.now()/3e5)]) // Ages move on by themselves.
  if(raw===shownExtra)return
- shownExtra=raw;repaint({},pick());followThing()
+ shownExtra=raw;repaint({},pick());followThing();retell()
 }
 // The room celebrates only what is new since this device last looked, and never a backlog.
 function react(){

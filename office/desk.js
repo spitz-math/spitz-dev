@@ -85,6 +85,28 @@ function gist(m){
  if(out.length<40&&lines[1])out+=(/[.!?:]$/.test(out)?' ':'. ')+lines[1]
  return {text:short(out,240),plain:false,verdict:v}
 }
+// What a check-in may not say. The table (migration 20261224180000), the crew_check_in tool and this file carry the same text,
+// character for character, and each tests it with the same lines. Change all three together.
+const CREW_NO=String.raw`@|://|www[.]|localhost|[a-z0-9-][.][a-z]{2,}|[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+|[\u0001-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|pass[ _-]*(word|code|phrase)|(?<![a-z0-9])(pwd|bearer|secrets?)(?![a-z0-9])|(api|access|private|secret)[ _/|:-]*(key|token)|student[s\u0027\u2019]*[ _/|:#.-]*(id|number)s?(?![a-z0-9])|(?<![a-z0-9])student .{0,50} ?score[ds]?( of| was)?[: ]+[0-9]|(?<![a-z0-9])(sk-|gh[a-z]_|eyj|xox[a-z]-)[a-z0-9_-]{10}|github_pat_|akia[a-z0-9]{16}|[a-z0-9_]{32}|(?<![a-z0-9])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,}(?![a-z0-9])|[0-9]{9}|(?<![0-9])[0-9]{3}[)]?[ .-]*[0-9]{3}[ .-]*[0-9]{4}(?![0-9])|(?<![0-9])[0-9]{3}[.-][0-9]{4}(?![0-9])|(?<![0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])`
+// The studio's own name is the one address that may be said.
+const CREW_OWN=String.raw`(?<![a-z0-9_.@/-])spitz[.]dev(?![/:.-]*[a-z0-9_])`
+const crewNo=new RegExp(CREW_NO,'i'),crewOwn=new RegExp(CREW_OWN,'gi')
+// Read as written, and as a tile shows it, where several spaces are one.
+const crewPlain=(...x)=>{const n=x.join(' | ').normalize('NFKC');return [n,n.replace(/[ \u1680]+/g,' ')].every(s=>!crewNo.test(s.replace(crewOwn,'spitz')))}
+// One line for each AI worker that checked in. Checked again here, like everything else that goes on a tile.
+const STATES=['working','needs_spitz','waiting','resting']
+function crewLine(r){
+ const at=x=>Date.parse(x)||0
+ if(!r||!M.key(r.key)||!Object.hasOwn(WHO,r.who)||!STATES.includes(r.state)||!at(r.seen)||typeof r.thing!=='string'||typeof r.doing!=='string')return null
+ if(!crewPlain(r.key,r.thing,r.doing))return null
+ const thing=short(r.thing,60),doing=short(r.doing,140)
+ return thing&&doing?{key:r.key,who:r.who,thing,doing,state:r.state,since:at(r.since)||at(r.seen),seen:at(r.seen)}:null
+}
+// Signs that a hand-off is stuck. A task that is parked after a passed review is not one of them.
+function stuckOf(data){
+ return (Array.isArray(data?.problems)?data.problems:[]).filter(p=>uuid(p?.task_id)&&(p.reason==='not_delivered'||p.reason==='no_answer'&&p.last_review!=='pass'||p.reason==='review_loop'))
+  .map(p=>({id:p.task_id,reason:p.reason,seq:Number(p.seq)||0,hours:Math.floor(Number(p.hours)||0)}))
+}
 const held=(ask,chat)=>({...ask,options:chat?[]:ask.options,chat})
 async function need(q,why){const r=await q;if(r.error||!Array.isArray(r.data))throw Error(why);return r.data}
 async function pages(make,why,max=5000){
@@ -98,7 +120,7 @@ async function pages(make,why,max=5000){
  }
 }
 function reader(sb,account,norm=x=>x,clock=Date.now){
- const asks=new Map(),marks=new Map(),lines=new Map();let since='',facts=null,gaps=0,factsAt=0,marksOk=false,era=0
+ const asks=new Map(),marks=new Map(),lines=new Map();let since='',facts=null,gaps=0,factsAt=0,marksOk=false,era=0,stuck=[],stuckAt=0
  async function readFacts(now,mine,board){
   const order=()=>sb.from('studio_memory_v1').select('project,task_id,seq,category,summary,build,replaces',{count:'exact'}).order('project').order('task_id').order('seq')
   const rows=await pages(order,'Summaries unavailable')
@@ -155,6 +177,16 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
   lines.set(t.id,line)
   return line
  }
+ // Both are extras: before the crew table exists, or when a read fails, the Office simply shows no crew.
+ async function readCrew(){
+  const rows=await need(sb.from('studio_crew').select('key,who,thing,doing,state,since,seen').order('joined').order('key').limit(60),'Crew unavailable')
+  return rows.map(crewLine).filter(Boolean)
+ }
+ async function readStuck(now,mine){
+  const r=await sb.rpc('studio_board_health')
+  if(r.error)throw Error('Health unavailable')
+  if(mine===era){stuck=stuckOf(r.data);stuckAt=now}
+ }
  async function readMarks(mine){
   // Post text is read here only to find a verdict. Only the verdict goes to the Office.
   let q=sb.from('studio_messages').select('task_id,seq,kind,body,created_at').in('kind',['review','report','note','decision']).order('created_at',{ascending:false}).limit(since?60:40)
@@ -175,12 +207,13 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
    if(fresh||!facts||now-factsAt>=300000)jobs.push(readFacts(now,run,new Map(rows.map(t=>[t.id,t.version]))).catch(()=>{if(run===era)facts=null}))
    const open=rows.filter(t=>t.status!=='done').slice(0,60)
    for(const id of lines.keys())if(!open.some(t=>t.id===id))lines.delete(id)
-   const [says,[list]]=await Promise.all([Promise.all(open.map(t=>readLine(t,run).catch(()=>null))),Promise.all(jobs)])
+   if(fresh||now-stuckAt>=300000)jobs.push(readStuck(now,run).catch(()=>{if(run===era)stuck=[]}))
+   const [says,[list],crew]=await Promise.all([Promise.all(open.map(t=>readLine(t,run).catch(()=>null))),Promise.all(jobs),readCrew().catch(()=>[])])
    if(run!==era)throw Error('The board connection changed.')
-   return {asks:list.filter(Boolean),lines:says.filter(Boolean),marks:marksOk?[...marks.values()].sort((a,b)=>b.at-a.at):null,facts,gaps:facts?gaps:0}
+   return {asks:list.filter(Boolean),lines:says.filter(Boolean),marks:marksOk?[...marks.values()].sort((a,b)=>b.at-a.at):null,facts,gaps:facts?gaps:0,crew,stuck}
   },
   // Called when the board is lost, so nothing read before it can be shown after it.
-  reset(){era++;asks.clear();marks.clear();lines.clear();since='';facts=null;gaps=0;factsAt=0;marksOk=false},
+  reset(){era++;asks.clear();marks.clear();lines.clear();since='';facts=null;gaps=0;factsAt=0;marksOk=false;stuck=[];stuckAt=0},
   known:id=>!!facts?.some(f=>f.id===id),
   async owner(){
    const r=await sb.auth.getUser()
@@ -230,7 +263,7 @@ function reader(sb,account,norm=x=>x,clock=Date.now){
   }
  }
 }
-const api={reader,gist,parseAsk,chatOnly,signal,WHO}
+const api={reader,crewLine,crewPlain,CREW_NO,CREW_OWN,stuckOf,gist,parseAsk,chatOnly,signal,WHO}
 if(typeof module!=='undefined'&&module.exports)module.exports=api
 else root.SpitzDesk=api
 })(globalThis)
